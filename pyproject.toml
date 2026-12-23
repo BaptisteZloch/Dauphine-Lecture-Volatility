@@ -24,3 +24,18 @@ Issues = "https://github.com/BaptisteZloch/Dauphine-Lecture-Volatility/issues"
 include = ["investment_lab*"]
 
 exclude = ["data*", "notebooks*", "tests*"]
+
+[tool.black]
+line-length = 156
+target-version = ['py314']
+
+[tool.isort]
+line_length = 156
+profile = "black"
+src_paths = ["investment_lab", "tests"]
+
+# E203/E704/W503 are disabled because they conflict with black's formatting.
+[tool.flake8]
+max-line-length = 156
+extend-ignore = ["E203", "E704", "W503"]
+exclude = [".git", "__pycache__", ".venv", "build", "dist"]
