@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from investment_lab.data.data_loader import DataLoader
+from investment_lab.util import coerce_to_list
 
 ROOT_PATH = r"../"
 
@@ -19,14 +20,9 @@ class OptionLoader(DataLoader):
         return (datetime(2016, 1, 2), datetime(2023, 12, 30))
 
     @classmethod
-    def _process_loaded_data(
-        cls, df: pd.DataFrame, *, ticker: str | Sequence[str], **kwargs
-    ) -> pd.DataFrame:
-        if isinstance(ticker, str):
-            ticker = [ticker]
-        else:
-            ticker = [t for t in ticker]
-        df = df[df["ticker"].isin(ticker)]
+    def _process_loaded_data(cls, df: pd.DataFrame, *, ticker: str | Sequence[str], **kwargs) -> pd.DataFrame:
+        ticker = coerce_to_list(ticker)
+        df = df[df["ticker"].isin(ticker)].drop_duplicates(subset=["date", "option_id"])
         df["volume"] = df["volume"].fillna(0)
         return cls._compute_final_payoff(df)
 
@@ -75,9 +71,4 @@ class AAPLOptionLoader(OptionLoader):
 
 
 def extract_spot_from_options(df_options: pd.DataFrame) -> pd.DataFrame:
-    return (
-        df_options[["date", "spot"]]
-        .drop_duplicates(subset=["date"])
-        .sort_values("date")
-        .reset_index(drop=True)
-    )
+    return df_options[["date", "spot"]].drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)

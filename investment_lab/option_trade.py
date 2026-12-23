@@ -7,12 +7,10 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from investment_lab.data.option_db import OptionLoader
-from investment_lab.data.rates_db import USRatesLoader
 from investment_lab.dataclass import OptionLegSpec, VarianceSwapLegSpec
 from investment_lab.option_selection import select_options, select_closest_maturity
-from investment_lab.rates import compute_forward
-from investment_lab.util import check_is_true, ffill_options_data
+from investment_lab.util import check_is_true
+from investment_lab.dataframe import expend_date_range_to_long, ffill_long_format
 
 
 class OptionTradeABC(ABC):
@@ -33,7 +31,7 @@ class OptionTradeABC(ABC):
         cls,
         start_date: datetime,
         end_date: datetime,
-        tickers: list[str] | str,
+        df_options: pd.DataFrame,
         legs: list[OptionLegSpec],
         cost_neutral: bool = False,
         hedging_args: Optional[dict] = None,
@@ -55,7 +53,23 @@ class OptionTradeABC(ABC):
             The result assume the observation date is the date. To correctly represent position one should add + 1 business day
             to the date column before adding the trade information.
         """
-        df_trades_daily = cls._generate_trades(start_date, end_date, tickers=tickers, legs=legs, cost_neutral=cost_neutral)
+        missing_cols = set(cls._REQUIRED_COLUMNS).difference(df_options.columns)
+        check_is_true(
+            len(missing_cols) == 0,
+            f"Option data is missing required columns: {missing_cols}",
+        )
+        min_date, max_date = df_options["date"].min(), df_options["date"].max()
+        check_is_true(
+            min_date <= start_date and max_date >= end_date,
+            f"Option data is missing some date coverage, adapt start and end.",
+        )
+        df_trades_daily = cls._generate_trades(
+            start_date,
+            end_date,
+            df_options=df_options,
+            legs=legs,
+            cost_neutral=cost_neutral,
+        )
         hedging_args = hedging_args or {}
         return cls._hedge_trades(df_trades_daily, **hedging_args)[["date", "option_id", "entry_date", "leg_name", "weight", "ticker"]]
 
@@ -64,7 +78,7 @@ class OptionTradeABC(ABC):
         cls,
         start_date: datetime,
         end_date: datetime,
-        tickers: list[str] | str,
+        df_options: pd.DataFrame,
         legs: list[OptionLegSpec],
         cost_neutral: bool = False,
     ) -> pd.DataFrame:
@@ -80,53 +94,14 @@ class OptionTradeABC(ABC):
         Returns:
             pd.DataFrame: _description_
         """
-        df_options = cls._load_option_data(start_date, end_date, process_kwargs={"ticker": tickers})
         df_trades = cls._select_options(df_options, legs, cost_neutral=cost_neutral)
-        df_trades_daily = cls._convert_trades_to_timeseries(df_trades)
+        df_trades_daily = expend_date_range_to_long(df_trades, from_date_col="entry_date", to_date_col="expiration")
+        df_trades_daily = df_trades_daily[["date", "option_id", "entry_date", "leg_name", "weight", "ticker"]]
         # merge back to get option data for the df_trades
         df_trades_daily = df_trades_daily.merge(df_options, on=["date", "option_id", "ticker"], how="left")
-        df_trades_daily = df_trades_daily[df_trades_daily["date"].between(start_date, end_date)]
+        df_trades_daily = df_trades_daily[df_trades_daily["date"].between(start_date, end_date)].copy()
         df_trades_daily = df_trades_daily.drop_duplicates(subset=["date", "leg_name", "option_id"])
-        df_trades_daily = ffill_options_data(df_trades_daily)
-        if "risk_free_rate" not in df_trades_daily.columns:
-            start, end = df_trades_daily["date"].min(), df_trades_daily["date"].max()
-            df_rates = USRatesLoader.load_data(start, end)
-            df_trades_daily = compute_forward(df_options=df_trades_daily, df_rates=df_rates)
-
-        return df_trades_daily
-
-    @classmethod
-    def _load_option_data(cls, start_date: datetime, end_date: datetime, **kwargs) -> pd.DataFrame:
-        """Concrete function that should be overridden in the child class. THis one wraps
-            - `_load_data` to load the data from the source
-            - `_preprocess_option_data` to preprocess the data after loading
-        It performs also a check that the loaded data contains all required columns.
-
-        Args:
-            start_date (datetime): start date
-            end_date (datetime): end date
-
-        Returns:
-            option data to be the input of the trade generation process.
-        """
-        logging.info("Loading option data from %s to %s", start_date, end_date)
-        option_df = cls.load_data(start_date, end_date, **kwargs)
-        missing_cols = set(cls._REQUIRED_COLUMNS).difference(option_df.columns)
-        check_is_true(
-            len(missing_cols) == 0,
-            f"Option data is missing required columns: {missing_cols}",
-        )
-        return cls._preprocess_option_data(option_df)
-
-    @classmethod
-    @abstractmethod
-    def load_data(cls, start_date: datetime, end_date: datetime, **kwargs) -> pd.DataFrame:
-        raise NotImplementedError
-
-    @classmethod
-    def _preprocess_option_data(cls, df_option: pd.DataFrame) -> pd.DataFrame:
-        logging.info("Preprocessing option data.")
-        return df_option
+        return ffill_long_format(df_trades_daily, date_col="date", id_col="option_id")
 
     @classmethod
     def _select_options(
@@ -181,23 +156,11 @@ class OptionTradeABC(ABC):
             how="left",
         )
         df_trades_cp["weight"] = np.where(
-            ((df_trades_cp["missing_premium"] < 0) & (df_trades_cp["weight"] < 0))
-            | ((df_trades_cp["missing_premium"] > 0) & (df_trades_cp["weight"] > 0)),
+            ((df_trades_cp["missing_premium"] < 0) & (df_trades_cp["weight"] < 0)) | ((df_trades_cp["missing_premium"] > 0) & (df_trades_cp["weight"] > 0)),
             df_trades_cp["weight"] * df_trades_cp["scaling_factor"],
             df_trades_cp["weight"],
         )
         return df_trades_cp
-
-    @classmethod
-    def _convert_trades_to_timeseries(cls, df_trades: pd.DataFrame) -> pd.DataFrame:
-        logging.info("Converting %s df_trades to daily time series", len(df_trades))
-        df_trades_cp = df_trades.copy()
-        df_trades_cp["date"] = df_trades_cp.apply(
-            lambda r: pd.date_range(start=r["entry_date"], end=r["expiration"], freq="B"),
-            axis=1,
-        )
-        df_trades_cp = df_trades_cp.explode("date").reset_index(drop=True)
-        return df_trades_cp[["date", "option_id", "entry_date", "leg_name", "weight", "ticker"]]
 
     @classmethod
     def _hedge_trades(cls, df_trades: pd.DataFrame, **kwargs) -> pd.DataFrame:
@@ -212,7 +175,7 @@ class OptionTradeABC(ABC):
         return df_trades
 
 
-class OptionTrade(OptionLoader, OptionTradeABC):
+class OptionTrade(OptionTradeABC):
     pass
 
 
@@ -228,13 +191,17 @@ class DeltaHedgedOptionTrade(OptionTrade):
             Same as input with additional row per date with the delta hedge position.
         """
         logging.info("Applying delta hedging to df_trades")
+        # When pandas groups by a column it removes that column from the
+        # DataFrame passed to the apply function.  Pull the ticker out of the
+        # group name tuple instead of trying to index the (now-missing) column.
         df_hedge = (
             df_trades.groupby(["date", "ticker", "entry_date"])
             .apply(
                 lambda x: pd.Series(
                     {
-                        "option_id": x["ticker"].iloc[0],
-                        "expiration": x["date"].iloc[0] + pd.offsets.BusinessDay(n=1),
+                        # x.name is (date, ticker, entry_date)
+                        "option_id": x.name[1],
+                        "expiration": x["expiration"].iloc[0],
                         "leg_name": "DELTA_HEDGING",
                         "weight": -(x["delta"] * x["weight"]).sum(),
                     }
@@ -288,32 +255,31 @@ class VarianceSwap(OptionTrade):
             selected_option_df["leg_name"] = leg_name
 
             selected_option_df_pvt = (
-                selected_option_df.pivot_table(index=["date", "expiration", "strike", "option_id"], columns="call_put", values="mid")
+                selected_option_df.pivot_table(
+                    index=["date", "expiration", "strike", "option_id"],
+                    columns="call_put",
+                    values="mid",
+                )
                 .reset_index()
                 .sort_values("strike")
             )
 
             selected_option_df_pvt["dK"] = selected_option_df_pvt["strike"].diff()
-            selected_option_df_pvt["weight_C"] = ((selected_option_df_pvt["dK"] / 2) * selected_option_df_pvt["C"]) / selected_option_df_pvt[
-                "strike"
-            ] ** 2
-            selected_option_df_pvt["weight_P"] = ((selected_option_df_pvt["dK"] / 2) * selected_option_df_pvt["P"]) / selected_option_df_pvt[
-                "strike"
-            ] ** 2
+            selected_option_df_pvt["weight_C"] = ((selected_option_df_pvt["dK"] / 2)) / selected_option_df_pvt["strike"] ** 2
+            selected_option_df_pvt["weight_P"] = ((selected_option_df_pvt["dK"] / 2)) / selected_option_df_pvt["strike"] ** 2
             selected_option_df_pvt["weight"] = selected_option_df_pvt["weight_P"].fillna(selected_option_df_pvt["weight_C"])
             selected_option_df_pvt = selected_option_df_pvt[["date", "option_id", "weight"]]
             selected_option_df = selected_option_df.merge(selected_option_df_pvt, on=["date", "option_id"])
             selected_option_df = selected_option_df.loc[selected_option_df["date"].dt.day_of_week.isin(rebal_week_day)]
-            print(selected_option_df)
+
             selected_option_df_norm = (
                 selected_option_df.groupby("date")
                 .apply(lambda df_group: cls._normalize_strike_weights(df_group, target_weight=weight))
-                .reset_index(drop=True)
+                .reset_index(drop=False)
             )
             df_list.append(selected_option_df_norm.rename(columns={"date": "entry_date"}))
 
         df = pd.concat(df_list)
-
         return df[["entry_date", "option_id", "expiration", "leg_name", "weight", "ticker"]]
 
     @classmethod

@@ -38,6 +38,4 @@ def rolling_realized_volatility(
     """
     _VOLATILITY_TO_FUNC_MAP = {"std": realized_volatility}
     volatility_kwargs = volatility_kwargs or {}
-    return returns.rolling(window).apply(
-        _VOLATILITY_TO_FUNC_MAP[volatility_type], raw=False, **volatility_kwargs
-    )
+    return returns.rolling(window).apply(_VOLATILITY_TO_FUNC_MAP[volatility_type], raw=False, **volatility_kwargs)

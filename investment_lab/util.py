@@ -1,7 +1,9 @@
 import logging
-from typing import Optional
+from typing import Optional, Sequence, TypeVar
 
 import pandas as pd
+
+T = TypeVar("T")
 
 
 def check_is_true(condition: bool, message: Optional[str] = None) -> None:
@@ -9,27 +11,15 @@ def check_is_true(condition: bool, message: Optional[str] = None) -> None:
         raise ValueError(message or "Condition is not true.")
 
 
-def ffill_options_data(df: pd.DataFrame) -> pd.DataFrame:
-    """Forward fill option data based on dates and id.
+def coerce_to_list(value: T | Sequence[T]) -> list[T]:
+    if isinstance(value, list):
+        return value
 
-    Args:
-        df (pd.DataFrame): dataframe of options containing at least
-        the columns: date and option_id
+    if isinstance(value, tuple):
+        return list(value)
 
-    Returns:
-        pd.DataFrame: _description_
-    """
-    missing_cols = set(["option_id", "date"]).difference(df.columns)
-    check_is_true(
-        len(missing_cols) == 0, f"Data is missing required columns: {missing_cols}"
-    )
-    logging.info("Forward filling option data for df")
-    return (
-        df.sort_values(by=["option_id", "date"])
-        .groupby(
-            "option_id",
-            as_index=True,
-            group_keys=False,
-        )
-        .apply(lambda x: x.ffill())
-    )
+    return [value]
+
+
+def dict_union(*dicts):
+    return dict(i for dct in dicts for i in dct.items())

@@ -26,20 +26,12 @@ def select_options(
         pd.DataFrame: The selected options.
     """
     return select_closest_strike(
-        select_closest_maturity(df_options, day_to_expiry_target=day_to_expiry_target),
-        strike_col=strike_col,
-        target=strike_target,
-        call_put=call_or_put,
+        select_closest_maturity(df_options, day_to_expiry_target=day_to_expiry_target), strike_col=strike_col, target=strike_target, call_put=call_or_put
     ).drop_duplicates(["date", "ticker"])
 
 
 def select_closest_maturity(df_option: pd.DataFrame, day_to_expiry_target: int) -> pd.DataFrame:
-    return _select_close_target(
-        df_option,
-        target_col="day_to_expiration",
-        target=day_to_expiry_target,
-        groupby_cols=["date", "ticker"],
-    )
+    return _select_close_target(df_option, target_col="day_to_expiration", target=day_to_expiry_target, groupby_cols=["date", "ticker"])
 
 
 def select_closest_strike(
@@ -50,12 +42,7 @@ def select_closest_strike(
 ) -> pd.DataFrame:
     check_is_true(call_put in ["C", "P"], "Error, call_put must be either P or C.")
     df_option_filtered = df_option[df_option["call_put"] == call_put].copy()
-    return _select_close_target(
-        df_option_filtered,
-        target_col=strike_col,
-        target=target,
-        groupby_cols=["date", "ticker", "expiration"],
-    )
+    return _select_close_target(df_option_filtered, target_col=strike_col, target=target, groupby_cols=["date", "ticker", "expiration"])
 
 
 def _select_close_target(df: pd.DataFrame, target_col: str, target: float | int, groupby_cols: list[str]) -> pd.DataFrame:
@@ -71,11 +58,12 @@ def _select_close_target(df: pd.DataFrame, target_col: str, target: float | int,
     Returns:
         pd.DataFrame: Subset of df with only the options closest to the target in each group.
     """
-    missing_cols = set(groupby_cols + [target_col]) - set(df.columns)
+    df_cp = df.copy()
+    missing_cols = set(groupby_cols + [target_col]) - set(df_cp.columns)
     check_is_true(
         len(missing_cols) == 0,
-        f"Error, the following columns {missing_cols} are missingfrom the input dataframe",
+        f"Error, the following columns {missing_cols} are missing from the input dataframe",
     )
-    df["criterion"] = abs(df[target_col] - target)
-    df_minimum_dist = df.groupby(groupby_cols)[["criterion"]].min().reset_index()
-    return df.merge(df_minimum_dist, on=[*groupby_cols, "criterion"], how="inner").drop(columns=["criterion"])
+    df_cp["criterion"] = abs(df_cp[target_col] - target)
+    df_minimum_dist = df_cp.groupby(groupby_cols)[["criterion"]].min().reset_index()
+    return df_cp.merge(df_minimum_dist, on=[*groupby_cols, "criterion"], how="inner").drop(columns=["criterion"])

@@ -12,10 +12,7 @@ from investment_lab.util import check_is_true
 
 class SSVISmoother(VolSmoother):
     def __init__(self, initial_params: tuple[float, float, float, float]) -> None:
-        check_is_true(
-            len(initial_params) == 4,
-            "Initial parameters must be a tuple of (sigma, rho, eta, lamb).",
-        )
+        check_is_true(len(initial_params) == 4, "Initial parameters must be a tuple of (sigma, rho, eta, lamb).")
         super().__init__(initial_params)
 
     def _fit(
@@ -40,9 +37,7 @@ class SSVISmoother(VolSmoother):
 
         def objective(params: tuple[float, float, float, float]) -> float:
             self._params = params
-            model_total_variance = self.transform(
-                forward=forward, strike=strike, time_to_maturities=time_to_maturities
-            )
+            model_total_variance = self.transform(forward=forward, strike=strike, time_to_maturities=time_to_maturities)
             # Calculate Mean Squared Error
             market_implied_variance = (market_implied_vols**2) * (time_to_maturities)
             return mse(market_implied_variance, model_total_variance)
@@ -57,26 +52,13 @@ class SSVISmoother(VolSmoother):
         logging.info("Initial guess: %s", self._params)
         logging.info("Parameter bounds: %s", bounds)
         logging.info("Solver: %s", optimizer)
-        result = minimize(
-            objective,
-            self._params,
-            method=optimizer,
-            bounds=bounds,
-            options={"maxiter": 1000, "disp": True},
-        )
+        result = minimize(objective, self._params, method=optimizer, bounds=bounds, options={"maxiter": 1000, "disp": True})
         self._params = result.x
-        logging.info(
-            "Successfully fitted SSVI Model. Found the following Parameters %s",
-            self._params,
-        )
+        logging.info("Successfully fitted SSVI Model. Found the following Parameters %s", self._params)
         return self
 
     def _transform(
-        self,
-        forward: pd.Series | np.ndarray,
-        strike: pd.Series | np.ndarray,
-        time_to_maturities: pd.Series | np.ndarray,
-        **kwargs,
+        self, forward: pd.Series | np.ndarray, strike: pd.Series | np.ndarray, time_to_maturities: pd.Series | np.ndarray, **kwargs
     ) -> pd.Series | np.ndarray:
         """
         Compute Total Variance w(k, theta) using SSVI with Power Law kernel.

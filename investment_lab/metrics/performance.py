@@ -27,9 +27,7 @@ def sharpe_ratio(returns: pd.Series, risk_free_rate: float | pd.Series = 0.0) ->
     Returns:
         Annualized Sharpe ratio.
     """
-    return (
-        realized_returns(excess_return(returns, risk_free_rate))
-    ) / realized_volatility(returns)
+    return (realized_returns(excess_return(returns, risk_free_rate))) / realized_volatility(returns)
 
 
 def excess_return(
@@ -46,11 +44,7 @@ def excess_return(
     Returns:
         Annualized Sharpe ratio.
     """
-    return returns - (
-        risk_free_rate
-        if annualized_risk_free_rate
-        else annualized_risk_free_rate / TRADING_DAYS_PER_YEAR
-    )
+    return returns - (risk_free_rate if annualized_risk_free_rate else annualized_risk_free_rate / TRADING_DAYS_PER_YEAR)
 
 
 def drawdown(returns: pd.Series) -> pd.Series:

@@ -25,11 +25,7 @@ def black_scholes_price(
     d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * np.sqrt(T))
     d2 = d1 - sigma * np.sqrt(T)
 
-    return np.where(
-        option_type == "C",
-        S * norm.cdf(d1) - K * np.exp(-r * T) * norm.cdf(d2),
-        K * np.exp(-r * T) * norm.cdf(-d2) - S * norm.cdf(-d1),
-    )
+    return np.where(option_type == "C", S * norm.cdf(d1) - K * np.exp(-r * T) * norm.cdf(d2), K * np.exp(-r * T) * norm.cdf(-d2) - S * norm.cdf(-d1))
 
 
 def black_scholes_greeks(
@@ -70,11 +66,7 @@ def delta_black_scholes(
     """
     d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * np.sqrt(T))
 
-    return np.where(
-        option_type == "C",
-        norm.cdf(d1),
-        norm.cdf(d1) - 1,
-    )
+    return np.where(option_type == "C", norm.cdf(d1), norm.cdf(d1) - 1)
 
 
 def vega_black_scholes(
@@ -209,5 +201,4 @@ def gamma_black_scholes(
         sigma: implied volatility
     """
     d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * np.sqrt(T))
-
     return norm.pdf(d1) / (S * sigma * np.sqrt(T))

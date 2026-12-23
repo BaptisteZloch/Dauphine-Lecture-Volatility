@@ -1,5 +1,16 @@
 from investment_lab.dataclass import OptionLegSpec
 
+LONG_NAKED_OTM_PUT: list[OptionLegSpec] = [
+    {
+        "day_to_expiry_target": 7,
+        "strike_target": 0.98,
+        "strike_col": "moneyness",
+        "call_or_put": "P",
+        "weight": 1,
+        "leg_name": "Long OTM PUT 1W",
+        "rebal_week_day": [2],
+    },
+]
 CALENDAR_SPREAD_1W_1M_ATM_C: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,

@@ -10,9 +10,7 @@ from investment_lab.util import check_is_true
 
 
 class SVISmoother(VolSmoother):
-    def __init__(
-        self, initial_params: tuple[float, float, float, float, float]
-    ) -> None:
+    def __init__(self, initial_params: tuple[float, float, float, float, float]) -> None:
         check_is_true(
             len(initial_params) == 5,
             "Initial parameters must be a tuple of (a, b, ρ, m, σ).",
@@ -40,9 +38,7 @@ class SVISmoother(VolSmoother):
 
         def objective(params: tuple[float, float, float, float, float]) -> float:
             self._params = params
-            model_vol = self.transform(
-                forward=forward, strike=strike, time_to_maturities=time_to_maturities
-            )
+            model_vol = self.transform(forward=forward, strike=strike, time_to_maturities=time_to_maturities)
             return mse(market_implied_vols, model_vol)
 
         # Define bounds for parameters: a, b, ρ, m, σ
@@ -56,10 +52,7 @@ class SVISmoother(VolSmoother):
             forward = np.asarray(forward)
             strike = np.asarray(strike)
             forward_log_moneyness = np.log(strike / forward)
-            total_variance = a + b * (
-                rho * (forward_log_moneyness - m)
-                + np.sqrt((forward_log_moneyness - m) ** 2 + sigma**2)
-            )
+            total_variance = a + b * (rho * (forward_log_moneyness - m) + np.sqrt((forward_log_moneyness - m) ** 2 + sigma**2))
             return np.min(total_variance)  # Ensure no negative variance
 
         result = minimize(
@@ -74,11 +67,7 @@ class SVISmoother(VolSmoother):
         return self
 
     def _transform(
-        self,
-        forward: pd.Series | np.ndarray,
-        strike: pd.Series | np.ndarray,
-        time_to_maturities: pd.Series | np.ndarray,
-        **kwargs,
+        self, forward: pd.Series | np.ndarray, strike: pd.Series | np.ndarray, time_to_maturities: pd.Series | np.ndarray, **kwargs
     ) -> pd.Series | np.ndarray:
         """
         Compute implied volatility using SVI model.
@@ -97,9 +86,6 @@ class SVISmoother(VolSmoother):
         time_to_maturities = np.asarray(time_to_maturities)
 
         # SVI formula
-        total_variance = a + b * (
-            rho * (forward_log_moneyness - m)
-            + np.sqrt((forward_log_moneyness - m) ** 2 + sigma**2)
-        )
+        total_variance = a + b * (rho * (forward_log_moneyness - m) + np.sqrt((forward_log_moneyness - m) ** 2 + sigma**2))
         total_variance = np.maximum(total_variance, 0)
         return np.sqrt(total_variance / time_to_maturities)
