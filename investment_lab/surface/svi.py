@@ -42,7 +42,7 @@ class SVISmoother(VolSmoother):
             {"type": "ineq", "fun": lee_wing_bound},
             self._butterfly_constraint(forward, strike, time_to_maturities),
         )
-        return self._calibrate(loss, bounds, constraints)
+        return self._calibrate(loss, bounds, constraints)._check_butterfly(forward, strike, time_to_maturities)
 
     def _implied_vol(self, params: tuple, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> np.ndarray:
         a, b, rho, m, sigma = params

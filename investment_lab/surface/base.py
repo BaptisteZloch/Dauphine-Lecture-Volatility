@@ -8,7 +8,8 @@ from scipy.optimize import minimize
 
 from investment_lab.util import check_is_true
 
-_LOG_MONEYNESS_GRID = np.linspace(-1.0, 1.0, 41)
+_CONSTRAINT_GRID = np.linspace(-2.0, 2.0, 201)
+_CHECK_GRID = np.linspace(-3.0, 3.0, 6001)
 
 
 class VolSmoother(ABC):
@@ -77,22 +78,29 @@ class VolSmoother(ABC):
         logging.info("Fitted %s parameters: %s", type(self).__name__, self._params)
         return self
 
-    def _butterfly_constraint(self, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> dict:
-        """Inequality g(k) >= 0 (Durrleman condition, no butterfly arbitrage) on a log-moneyness grid for every (forward, maturity) slice."""
+    def _butterfly_density(self, params: tuple, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray, grid: np.ndarray) -> np.ndarray:
+        """Durrleman g(k) for every (forward, maturity) slice on a log-moneyness grid; g >= 0 means no butterfly arbitrage."""
         f, _, t = np.broadcast_arrays(forward, np.asarray(strike), time_to_maturities)
         slices = np.unique(np.column_stack([f.ravel(), t.ravel()]), axis=0)
         fwd, mat = slices[:, :1], slices[:, 1:]
-        k = _LOG_MONEYNESS_GRID[None, :]
+        k = grid[None, :]
         h = 1e-3
 
-        def total_variance(params: tuple, shift: float) -> np.ndarray:
+        def total_variance(shift: float) -> np.ndarray:
             vol = self._implied_vol(params, fwd, fwd * np.exp(k + shift), mat)
             return np.maximum(vol**2 * mat, 1e-12)
 
-        def g(params: tuple) -> np.ndarray:
-            w, w_up, w_dn = total_variance(params, 0.0), total_variance(params, h), total_variance(params, -h)
-            w1 = (w_up - w_dn) / (2 * h)
-            w2 = (w_up - 2 * w + w_dn) / h**2
-            return np.nan_to_num(((1 - k * w1 / (2 * w)) ** 2 - w1**2 / 4 * (1 / w + 0.25) + w2 / 2).ravel(), nan=-1.0)
+        w, w_up, w_dn = total_variance(0.0), total_variance(h), total_variance(-h)
+        w1 = (w_up - w_dn) / (2 * h)
+        w2 = (w_up - 2 * w + w_dn) / h**2
+        return np.nan_to_num((1 - k * w1 / (2 * w)) ** 2 - w1**2 / 4 * (1 / w + 0.25) + w2 / 2, nan=-1.0)
 
-        return {"type": "ineq", "fun": g}
+    def _butterfly_constraint(self, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> dict:
+        return {"type": "ineq", "fun": lambda params: self._butterfly_density(params, forward, strike, time_to_maturities, _CONSTRAINT_GRID).ravel()}
+
+    def _check_butterfly(self, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> Self:
+        """Post-fit check of min g(k) on a much finer grid than the one used as a constraint."""
+        g_min = self._butterfly_density(self._params, forward, strike, time_to_maturities, _CHECK_GRID).min()
+        if g_min < -1e-8:
+            logging.warning("%s still has butterfly arbitrage: min g(k) = %.2e", type(self).__name__, g_min)
+        return self
