@@ -1,9 +1,7 @@
-import logging
 from typing import Self
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
 
 from investment_lab.metrics.distance import mse
 from investment_lab.surface.base import VolSmoother
@@ -11,9 +9,16 @@ from investment_lab.util import check_is_true
 
 
 class SSVISmoother(VolSmoother):
-    def __init__(self, initial_params: tuple[float, float, float, float]) -> None:
-        check_is_true(len(initial_params) == 4, "Initial parameters must be a tuple of (sigma, rho, eta, lamb).")
+    """SSVI with power-law kernel phi(theta) = eta / theta^lambda.
+
+    The ATM total variance theta_T is read from the market smile of each maturity, so only (rho, eta, lambda) are calibrated.
+    """
+
+    def __init__(self, initial_params: tuple[float, float, float]) -> None:
+        check_is_true(len(initial_params) == 3, "Initial parameters must be a tuple of (rho, eta, lamb).")
         super().__init__(initial_params)
+        self._maturities: np.ndarray | None = None
+        self._atm_total_variance: np.ndarray | None = None
 
     def _fit(
         self,
@@ -23,59 +28,34 @@ class SSVISmoother(VolSmoother):
         market_implied_vols: pd.Series | np.ndarray,
         **kwargs,
     ) -> Self:
-        """
-        Calibrate SVI parameters to market implied volatilities.
-        Parameters:
-            forward: forward price
-            strike: array of strikes
-            time_to_maturities: time to maturity
-            market_implied_vols: array of market implied volatilities
+        """Calibrate (rho, eta, lamb) under the Gatheral-Jacquier no-butterfly conditions."""
+        f, k, t, market_vols = np.broadcast_arrays(forward, np.log(np.asarray(strike) / forward), time_to_maturities, np.asarray(market_implied_vols))
+        self._maturities = np.unique(t)
+        atm_vols = [np.interp(0.0, *self._sorted(k[t == m], market_vols[t == m])) for m in self._maturities]
+        # Running maximum keeps the ATM variance increasing in maturity (no calendar arbitrage).
+        self._atm_total_variance = np.maximum.accumulate(np.square(atm_vols) * self._maturities)
 
-        Returns:
-            Calibrated parameters (sigma, rho, eta, lamb)
-        """
+        def loss(params: tuple) -> float:
+            return mse(market_vols, self._implied_vol(params, f, np.asarray(strike), t))
 
-        def objective(params: tuple[float, float, float, float]) -> float:
-            self._params = params
-            model_total_variance = self.transform(forward=forward, strike=strike, time_to_maturities=time_to_maturities)
-            # Calculate Mean Squared Error
-            market_implied_variance = (market_implied_vols**2) * (time_to_maturities)
-            return mse(market_implied_variance, model_total_variance)
+        def butterfly_conditions(params: tuple) -> np.ndarray:
+            rho, eta, lamb = params
+            theta_phi = self._atm_total_variance * eta / self._atm_total_variance**lamb
+            return np.concatenate([4 - theta_phi * (1 + abs(rho)), 4 - theta_phi * eta / self._atm_total_variance**lamb * (1 + abs(rho))])
 
-        # Constraints for arbitrage-free SSVI:
-        # |rho| < 1
-        # eta > 0
-        # lambda <= 0.5 (Necessary condition for no-butterfly arbitrage)
-        bounds = [(0.00001, None), (-0.999, 0.999), (1e-6, 5.0), (1e-6, 0.5)]
-        optimizer = "L-BFGS-B"
-        logging.info("Fitting SSVI model on %s records", market_implied_vols.shape[0])
-        logging.info("Initial guess: %s", self._params)
-        logging.info("Parameter bounds: %s", bounds)
-        logging.info("Solver: %s", optimizer)
-        result = minimize(objective, self._params, method=optimizer, bounds=bounds, options={"maxiter": 1000, "disp": True})
-        self._params = result.x
-        logging.info("Successfully fitted SSVI Model. Found the following Parameters %s", self._params)
-        return self
+        bounds = [(-0.999, 0.999), (1e-6, None), (1e-6, 1 - 1e-6)]
+        return self._calibrate(loss, bounds, {"type": "ineq", "fun": butterfly_conditions})
 
-    def _transform(
-        self, forward: pd.Series | np.ndarray, strike: pd.Series | np.ndarray, time_to_maturities: pd.Series | np.ndarray, **kwargs
-    ) -> pd.Series | np.ndarray:
-        """
-        Compute Total Variance w(k, theta) using SSVI with Power Law kernel.
+    def _implied_vol(self, params: tuple, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> np.ndarray:
+        check_is_true(self._maturities is not None, "The smoother must be fitted before computing volatilities.")
+        rho, eta, lamb = params
+        k = np.log(strike / forward)
+        theta = np.interp(time_to_maturities, self._maturities, self._atm_total_variance)
+        phi = eta / theta**lamb
+        total_variance = 0.5 * theta * (1 + rho * phi * k + np.sqrt((phi * k + rho) ** 2 + 1 - rho**2))
+        return np.sqrt(total_variance / time_to_maturities)
 
-        Parameters:
-            params: tuple of (sigma, rho, eta, lamb)
-
-        Returns:
-            SSVI total variance
-        """
-        sigma, rho, eta, lamb = self._params
-        # 1. Pre-calculate log-moneyness (k) and ATM Total Variance (theta) theta: ATM total variance (sigma_atm^2 * T)
-        k = np.log(np.asarray(strike) / np.asarray(forward))
-        theta = sigma * sigma * time_to_maturities
-        # Power Law kernel: phi(theta)
-        phi = eta / (theta**lamb)
-        # SSVI Formula
-        # w(k, theta) = 0.5 * theta * (1 + rho*phi*k + sqrt((phi*k + rho)^2 + 1 - rho^2))
-        inner_sqrt = np.sqrt((phi * k + rho) ** 2 + 1 - rho**2)
-        return 0.5 * theta * (1 + rho * phi * k + inner_sqrt)
+    @staticmethod
+    def _sorted(k: np.ndarray, vols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        order = np.argsort(k)
+        return k[order], vols[order]
