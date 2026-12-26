@@ -1,10 +1,15 @@
+import logging
 from abc import ABC, abstractmethod
-from typing import Self
+from typing import Callable, Self
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
 
 from investment_lab.util import check_is_true
+
+_CONSTRAINT_GRID = np.linspace(-2.0, 2.0, 201)
+_CHECK_GRID = np.linspace(-3.0, 3.0, 6001)
 
 
 class VolSmoother(ABC):
@@ -58,12 +63,44 @@ class VolSmoother(ABC):
     def transform(
         self, forward: float | pd.Series | np.ndarray, strike: pd.Series | np.ndarray, time_to_maturities: pd.Series | np.ndarray | float, **kwargs
     ) -> pd.Series | np.ndarray:
-        forward = np.asarray(forward)
-        time_to_maturities = np.asarray(time_to_maturities)
-        return self._transform(forward=forward, strike=strike, time_to_maturities=time_to_maturities, **kwargs)
+        return self._implied_vol(self._params, np.asarray(forward), np.asarray(strike), np.asarray(time_to_maturities))
 
     @abstractmethod
-    def _transform(
-        self, forward: pd.Series | np.ndarray, strike: pd.Series | np.ndarray, time_to_maturities: pd.Series | np.ndarray, **kwargs
-    ) -> pd.Series | np.ndarray:
+    def _implied_vol(self, params: tuple, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> np.ndarray:
+        """Implied volatility for explicit parameters, so that calibration never mutates the smoother."""
         raise NotImplementedError
+
+    def _calibrate(self, loss: Callable[[np.ndarray], float], bounds: list[tuple], constraints: tuple | dict = ()) -> Self:
+        result = minimize(loss, self._params, method="SLSQP", bounds=bounds, constraints=constraints, options={"maxiter": 1000, "ftol": 1e-14})
+        if not result.success:
+            logging.warning("%s calibration did not converge: %s", type(self).__name__, result.message)
+        self._params = tuple(result.x)
+        logging.info("Fitted %s parameters: %s", type(self).__name__, self._params)
+        return self
+
+    def _butterfly_density(self, params: tuple, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray, grid: np.ndarray) -> np.ndarray:
+        """Durrleman g(k) for every (forward, maturity) slice on a log-moneyness grid; g >= 0 means no butterfly arbitrage."""
+        f, _, t = np.broadcast_arrays(forward, np.asarray(strike), time_to_maturities)
+        slices = np.unique(np.column_stack([f.ravel(), t.ravel()]), axis=0)
+        fwd, mat = slices[:, :1], slices[:, 1:]
+        k = grid[None, :]
+        h = 1e-3
+
+        def total_variance(shift: float) -> np.ndarray:
+            vol = self._implied_vol(params, fwd, fwd * np.exp(k + shift), mat)
+            return np.maximum(vol**2 * mat, 1e-12)
+
+        w, w_up, w_dn = total_variance(0.0), total_variance(h), total_variance(-h)
+        w1 = (w_up - w_dn) / (2 * h)
+        w2 = (w_up - 2 * w + w_dn) / h**2
+        return np.nan_to_num((1 - k * w1 / (2 * w)) ** 2 - w1**2 / 4 * (1 / w + 0.25) + w2 / 2, nan=-1.0)
+
+    def _butterfly_constraint(self, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> dict:
+        return {"type": "ineq", "fun": lambda params: self._butterfly_density(params, forward, strike, time_to_maturities, _CONSTRAINT_GRID).ravel()}
+
+    def _check_butterfly(self, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> Self:
+        """Post-fit check of min g(k) on a much finer grid than the one used as a constraint."""
+        g_min = self._butterfly_density(self._params, forward, strike, time_to_maturities, _CHECK_GRID).min()
+        if g_min < -1e-8:
+            logging.warning("%s still has butterfly arbitrage: min g(k) = %.2e", type(self).__name__, g_min)
+        return self
