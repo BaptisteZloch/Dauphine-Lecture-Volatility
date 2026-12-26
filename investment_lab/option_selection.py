@@ -27,11 +27,11 @@ def select_options(
     """
     return select_closest_strike(
         select_closest_maturity(df_options, day_to_expiry_target=day_to_expiry_target), strike_col=strike_col, target=strike_target, call_put=call_or_put
-    ).drop_duplicates(["date", "ticker"])
+    ).drop_duplicates(["date", "underlying_security_id"])
 
 
 def select_closest_maturity(df_option: pd.DataFrame, day_to_expiry_target: int) -> pd.DataFrame:
-    return _select_close_target(df_option, target_col="day_to_expiration", target=day_to_expiry_target, groupby_cols=["date", "ticker"])
+    return _select_close_target(df_option, target_col="day_to_expiration", target=day_to_expiry_target, groupby_cols=["date", "underlying_security_id"])
 
 
 def select_closest_strike(
@@ -41,8 +41,10 @@ def select_closest_strike(
     call_put: Literal["C", "P"] = "C",
 ) -> pd.DataFrame:
     check_is_true(call_put in ["C", "P"], "Error, call_put must be either P or C.")
-    df_option_filtered = df_option[df_option["call_put"] == call_put].copy()
-    return _select_close_target(df_option_filtered, target_col=strike_col, target=target, groupby_cols=["date", "ticker", "expiration"])
+    df_option_filtered = df_option[df_option["option_type"] == call_put].copy()
+    return _select_close_target(
+        df_option_filtered, target_col=strike_col, target=target, groupby_cols=["date", "underlying_security_id", "expiration_date"]
+    )
 
 
 def _select_close_target(df: pd.DataFrame, target_col: str, target: float | int, groupby_cols: list[str]) -> pd.DataFrame:

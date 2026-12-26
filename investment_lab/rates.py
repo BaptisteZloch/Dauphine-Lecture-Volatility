@@ -17,7 +17,7 @@ def compute_forward(df_options: pd.DataFrame, df_rates: pd.DataFrame) -> pd.Data
     """
     missing_cols = set(TENOR_TO_PERIOD.keys()).difference(df_rates.columns)
     check_is_true(len(missing_cols) == 0, f"df_rates is missing columns: {missing_cols}")
-    missing_options_cols = {"date", "spot", "day_to_expiration", "option_id"}.difference(df_options.columns)
+    missing_options_cols = {"date", "underlying_price", "day_to_expiration", "security_id"}.difference(df_options.columns)
     check_is_true(len(missing_options_cols) == 0, f"df_options is missing columns: {missing_options_cols}")
 
     def _compute_values(group: pd.DataFrame) -> pd.DataFrame:
@@ -29,10 +29,12 @@ def compute_forward(df_options: pd.DataFrame, df_rates: pd.DataFrame) -> pd.Data
         return group
 
     df = df_options.merge(df_rates, on="date", how="left")
-    df = df.groupby(["date", "expiration"]).apply(_compute_values).reset_index(drop=True)
-    df["forward"] = df["spot"] * np.exp(df["risk_free_rate"] * df["day_to_expiration"] / DAYS_PER_YEAR)
-    df_forward = df.groupby(["ticker", "date", "expiration"])[["forward"]].first().ffill().reset_index()
-    return df.drop(columns=list(TENOR_TO_PERIOD.keys()) + ["forward"]).merge(df_forward, how="left", on=["ticker", "date", "expiration"])
+    df = df.groupby(["date", "expiration_date"]).apply(_compute_values).reset_index(drop=True)
+    df["forward"] = df["underlying_price"] * np.exp(df["risk_free_rate"] * df["day_to_expiration"] / DAYS_PER_YEAR)
+    df_forward = df.groupby(["underlying_security_id", "date", "expiration_date"])[["forward"]].first().ffill().reset_index()
+    return df.drop(columns=list(TENOR_TO_PERIOD.keys()) + ["forward"]).merge(
+        df_forward, how="left", on=["underlying_security_id", "date", "expiration_date"]
+    )
 
 
 def interpolate_rates(eval_tenor: float, tenors: pd.Series | np.ndarray, rate_curve: pd.Series | np.ndarray) -> float:

@@ -34,10 +34,10 @@ OUTPUT_COLS = [
 ]
 
 
-def get_option_data(start_date: datetime, end_date: datetime, underlying_tickers: Sequence[str] | str) -> pd.DataFrame:
+def get_option_data(start_date: datetime, end_date: datetime, underlying_security_id: Sequence[str] | str) -> pd.DataFrame:
     check_is_true(start_date <= end_date, "start_date must be before end_date")
     df_list = []
-    for undl in coerce_to_list(underlying_tickers):
+    for undl in coerce_to_list(underlying_security_id):
         file_path = PATH_REGISTRY[undl]
         filters = [("date", ">=", start_date.strftime("%Y-%m-%d")), ("date", "<=", end_date.strftime("%Y-%m-%d"))]
         logging.info("Reading between %s %s from %s with filters=%s", start_date, end_date, file_path, filters)

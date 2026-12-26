@@ -10,13 +10,15 @@ from investment_lab.dataframe import ffill_long_format
 
 
 class StrategyBacktester:
-    _BACKTEST_COLS = ["date", "option_id", "entry_date", "leg_name", "weight", "ticker"]
+    _BACKTEST_COLS = ["date", "security_id", "entry_date", "leg_name", "weight", "underlying_security_id"]
     _PNL_COLS = [
         "pnl",
         "delta_pnl",
         "gamma_pnl",
         "theta_pnl",
         "vega_pnl",
+        "vanna_pnl",
+        "volga_pnl",
         "residual_pnl",
         "leverage",
         "cashflow",
@@ -24,14 +26,8 @@ class StrategyBacktester:
 
     def __init__(self, df_positions: pd.DataFrame) -> None:
         missing_cols = set(self._BACKTEST_COLS).difference(df_positions.columns)
-        check_is_true(
-            len(missing_cols) == 0,
-            f"Positions data is missing required columns: {missing_cols}",
-        )
-        check_is_true(
-            len(df_positions) > 2,
-            "Positions data is empty or too small to run backtest.",
-        )
+        check_is_true(len(missing_cols) == 0, f"Positions data is missing required columns: {missing_cols}")
+        check_is_true(len(df_positions) > 2, "Positions data is empty or too small to run backtest.")
 
         self._df_positions = df_positions[self._BACKTEST_COLS]
         self._is_backtested = False
@@ -44,33 +40,24 @@ class StrategyBacktester:
         df_positions_raw = self._preprocess_positions(self._df_positions[self._BACKTEST_COLS], df_options)
 
         tcost_args = tcost_args or {}
-        df_positions = self.apply_tcost(df_positions_raw, **tcost_args).sort_values(["option_id", "date"])
+        df_positions = self.apply_tcost(df_positions_raw, **tcost_args).sort_values(["security_id", "date"])
 
         logging.info("Computing period to period difference, for P&L calculations.")
-        df_positions["dv"] = df_positions.groupby(["option_id"])["mid"].diff().fillna(0)
-        df_positions["dsigma"] = df_positions.groupby(["option_id"])["implied_volatility"].diff().fillna(0)
-        df_positions["dS"] = df_positions.groupby(["option_id"])["spot"].diff().fillna(0)
-        df_positions["dt"] = 1
+        df_positions["dv"] = df_positions.groupby(["security_id"])["close"].diff().fillna(0)
+        df_positions["dsigma"] = df_positions.groupby(["security_id"])["implied_volatility"].diff().fillna(0)
+        df_positions["dS"] = df_positions.groupby(["security_id"])["underlying_price"].diff().fillna(0)
+        df_positions["dt"] = df_positions.groupby(["security_id"])["date"].diff().dt.days / 365.25
         logging.info("Append previous period greeks for P&L calculations.")
-        df_positions["prev_theta"] = df_positions.groupby("option_id")["theta"].shift(1).ffill().bfill()
-        df_positions["prev_gamma"] = df_positions.groupby("option_id")["gamma"].shift(1).ffill().bfill()
-        df_positions["prev_delta"] = df_positions.groupby("option_id")["delta"].shift(1).ffill().bfill()
-        df_positions["prev_vega"] = df_positions.groupby("option_id")["vega"].shift(1).ffill().bfill()
+        df_positions["prev_theta"] = df_positions.groupby("security_id")["theta"].shift(1).ffill().bfill()
+        df_positions["prev_gamma"] = df_positions.groupby("security_id")["gamma"].shift(1).ffill().bfill()
+        df_positions["prev_delta"] = df_positions.groupby("security_id")["delta"].shift(1).ffill().bfill()
+        df_positions["prev_vega"] = df_positions.groupby("security_id")["vega"].shift(1).ffill().bfill()
+        df_positions["prev_volga"] = df_positions.groupby("security_id")["volga"].shift(1).ffill().bfill()
+        df_positions["prev_vanna"] = df_positions.groupby("security_id")["vanna"].shift(1).ffill().bfill()
         df_positions["obs_date"] = df_positions["entry_date"].apply(lambda x: x - pd.Timedelta(days=1))
-        df_pnl = pd.DataFrame(
-            [[0, 0, 0, 0, 0, 0, 0, 0]],
-            columns=self._PNL_COLS,
-            index=[df_positions["date"].min() - pd.Timedelta(days=1)],
-        )
-        df_nav = pd.DataFrame(
-            [[1]],
-            columns=["NAV"],
-            index=[df_positions["date"].min() - pd.Timedelta(days=1)],
-        )
-        logging.info(
-            "Starting backtest computation over %s unique dates.",
-            len(df_positions["date"].unique()),
-        )
+        df_pnl = pd.DataFrame([[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]], columns=self._PNL_COLS, index=[df_positions["date"].min() - pd.Timedelta(days=1)])
+        df_nav = pd.DataFrame([[1]], columns=["NAV"], index=[df_positions["date"].min() - pd.Timedelta(days=1)])
+        logging.info("Starting backtest computation over %s unique dates.", len(df_positions["date"].unique()))
 
         drifted_positions = []
         for d in tqdm(df_positions["date"].sort_values().unique()):
@@ -83,15 +70,25 @@ class StrategyBacktester:
             df_day["gamma_pnl"] = 0.5 * df_day["scaled_weight"] * df_day["dS"] ** 2 * df_day["prev_gamma"]
             df_day["theta_pnl"] = df_day["scaled_weight"] * df_day["dt"] * df_day["prev_theta"]
             df_day["vega_pnl"] = df_day["scaled_weight"] * df_day["dsigma"] * df_day["prev_vega"]
-            df_day["residual_pnl"] = df_day["pnl"] - df_day["delta_pnl"] - df_day["gamma_pnl"] - df_day["theta_pnl"] - df_day["vega_pnl"]
-            df_day["leverage"] = df_day["scaled_weight"] * df_day["spot"]
+            df_day["vanna_pnl"] = df_day["scaled_weight"] * df_day["dS"] * df_day["dsigma"] * df_day["prev_vanna"]
+            df_day["volga_pnl"] = 0 #df_day["scaled_weight"] * (df_day["dsigma"] ** 2) * df_day["prev_volga"]
+            df_day["residual_pnl"] = (
+                df_day["pnl"]
+                - df_day["delta_pnl"]
+                - df_day["gamma_pnl"]
+                - df_day["theta_pnl"]
+                - df_day["vega_pnl"]
+                - df_day["volga_pnl"]
+                - df_day["vanna_pnl"]
+            )
+            df_day["leverage"] = df_day["scaled_weight"] * df_day["underlying_price"]
             df_day["cashflow"] = 0.0
             df_day["cashflow"] = df_day["cashflow"].astype(float)
             filter_in = df_day["entry_date"] == df_day["date"]
-            filter_out = df_day["expiration"] == df_day["date"]
+            filter_out = df_day["expiration_date"] == df_day["date"]
 
-            df_day.loc[filter_in, "cashflow"] = (-df_day.loc[filter_in, "scaled_weight"] * df_day.loc[filter_in, "mid"]).astype(float)
-            df_day.loc[filter_out, "cashflow"] = (df_day.loc[filter_out, "scaled_weight"] * df_day.loc[filter_out, "mid"]).astype(float)
+            df_day.loc[filter_in, "cashflow"] = (-df_day.loc[filter_in, "scaled_weight"] * df_day.loc[filter_in, "close"]).astype(float)
+            df_day.loc[filter_out, "cashflow"] = (df_day.loc[filter_out, "scaled_weight"] * df_day.loc[filter_out, "close"]).astype(float)
 
             df_pnl = pd.concat([df_pnl, df_day.groupby("date")[self._PNL_COLS].sum()])
             if d not in df_nav.index:
@@ -117,31 +114,31 @@ class StrategyBacktester:
         df_positions_cp = df_positions.copy()
         df_positions_cp["date"] = df_positions_cp["date"].apply(lambda x: x + pd.offsets.BDay(1))
         start, end = df_positions_cp["date"].min(), df_positions_cp["date"].max()
-        tickers = df_positions_cp["ticker"].unique().tolist()
+        tickers = df_positions_cp["underlying_security_id"].unique().tolist()
         df_spot = (
-            df_options.groupby(["date", "ticker"], group_keys=False)
+            df_options.groupby(["date", "underlying_security_id"], group_keys=False)
             .apply(
                 lambda x: pd.Series(
                     {
-                        "spot": x["spot"].iloc[0],
-                        "bid": x["spot"].iloc[0],
-                        "ask": x["spot"].iloc[0],
-                        "mid": x["spot"].iloc[0],
+                        "underlying_price": x["underlying_price"].iloc[0],
+                        "bid": x["underlying_price"].iloc[0],
+                        "ask": x["underlying_price"].iloc[0],
+                        "close": x["underlying_price"].iloc[0],
                         "delta": 1,
                     }
                 )
             )
             .reset_index()
         )
-        df_spot["option_id"] = df_spot["ticker"]
+        df_spot["security_id"] = df_spot["underlying_security_id"]
         df_options_spot = df_options.copy()
         # df_options_spot = pd.concat([df_options, df_spot])
-        df_positions_extended = df_positions_cp.merge(df_options_spot, how="left", on=["ticker", "option_id", "date"])
+        df_positions_extended = df_positions_cp.merge(df_options_spot, how="left", on=["underlying_security_id", "security_id", "date"])
         # To ensure not trade after expiration
         df_positions_extended = df_positions_extended[
-            (df_positions_extended["date"] <= df_positions_extended["expiration"]) | df_positions_extended["expiration"].isna()
+            (df_positions_extended["date"] <= df_positions_extended["expiration_date"]) | df_positions_extended["expiration_date"].isna()
         ]
-        return ffill_long_format(df_positions_extended, id_col="option_id", date_col="date")
+        return ffill_long_format(df_positions_extended, id_col="security_id", date_col="date")
 
     @classmethod
     def apply_tcost(cls, df_positions: pd.DataFrame, **kwargs) -> pd.DataFrame:
@@ -150,34 +147,22 @@ class StrategyBacktester:
 
     @property
     def pnl(self) -> pd.DataFrame:
-        check_is_true(
-            self._is_backtested,
-            "Backtest has not been run yet. Call 'compute_backtest' method first.",
-        )
+        check_is_true(self._is_backtested, "Backtest has not been run yet. Call 'compute_backtest' method first.")
         return self._df_pnl
 
     @property
     def nav(self) -> pd.DataFrame:
-        check_is_true(
-            self._is_backtested,
-            "Backtest has not been run yet. Call 'compute_backtest' method first.",
-        )
+        check_is_true(self._is_backtested, "Backtest has not been run yet. Call 'compute_backtest' method first.")
         return self._df_nav
 
     @property
     def metainfo(self) -> pd.DataFrame:
-        check_is_true(
-            self._is_backtested,
-            "Backtest has not been run yet. Call 'compute_backtest' method first.",
-        )
+        check_is_true(self._is_backtested, "Backtest has not been run yet. Call 'compute_backtest' method first.")
         return self._df_metainfo
 
     @property
     def drifted_positions(self) -> pd.DataFrame:
-        check_is_true(
-            self._is_backtested,
-            "Backtest has not been run yet. Call 'compute_backtest' method first.",
-        )
+        check_is_true(self._is_backtested, "Backtest has not been run yet. Call 'compute_backtest' method first.")
         return self._df_drifted_positions
 
     def __del__(self):
@@ -198,28 +183,12 @@ class BacktesterBidAskFromData(StrategyBacktester):
         logging.info("Assigning bid ask spread from data on transaction dates.")
         df_positions_cp = df_positions.copy()
         trade_in_filter = df_positions_cp["entry_date"] == df_positions_cp["date"]
-        trade_out_filter = df_positions_cp["expiration"] == df_positions_cp["date"]
+        trade_out_filter = df_positions_cp["expiration_date"] == df_positions_cp["date"]
         short_position_filter = df_positions_cp["weight"] < 0
         long_position_filter = ~short_position_filter
 
-        df_positions_cp["mid"] = np.where(
-            trade_in_filter & short_position_filter,
-            df_positions_cp["bid"],
-            df_positions_cp["mid"],
-        )
-        df_positions_cp["mid"] = np.where(
-            trade_out_filter & short_position_filter,
-            df_positions_cp["ask"],
-            df_positions_cp["mid"],
-        )
-        df_positions_cp["mid"] = np.where(
-            trade_in_filter & long_position_filter,
-            df_positions_cp["ask"],
-            df_positions_cp["mid"],
-        )
-        df_positions_cp["mid"] = np.where(
-            trade_out_filter & long_position_filter,
-            df_positions_cp["bid"],
-            df_positions_cp["mid"],
-        )
+        df_positions_cp["close"] = np.where(trade_in_filter & short_position_filter, df_positions_cp["bid"], df_positions_cp["close"])
+        df_positions_cp["close"] = np.where(trade_out_filter & short_position_filter, df_positions_cp["ask"], df_positions_cp["close"])
+        df_positions_cp["close"] = np.where(trade_in_filter & long_position_filter, df_positions_cp["ask"], df_positions_cp["close"])
+        df_positions_cp["close"] = np.where(trade_out_filter & long_position_filter, df_positions_cp["bid"], df_positions_cp["close"])
         return df_positions_cp

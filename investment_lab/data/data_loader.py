@@ -9,11 +9,7 @@ from investment_lab.util import check_is_true
 
 
 class DataLoader(ABC):
-    _EXTENSION_TO_LOADER = {
-        "parquet": pd.read_parquet,
-        "csv": pd.read_csv,
-        "xlsx": pd.read_excel,
-    }
+    _EXTENSION_TO_LOADER = {"parquet": pd.read_parquet, "csv": pd.read_csv, "xlsx": pd.read_excel}
 
     @classmethod
     def load_data(
@@ -34,17 +30,8 @@ class DataLoader(ABC):
             f"Data is only available between {min_date.date()} and {max_date.date()}",
         )
         extension = file_path.split(".")[-1]
-        check_is_true(
-            extension in cls._EXTENSION_TO_LOADER,
-            f"Unsupported file extension: {extension}",
-        )
-        logging.info(
-            "Reading between %s %s from %s with %s",
-            start_date,
-            end_date,
-            file_path,
-            load_kwargs,
-        )
+        check_is_true(extension in cls._EXTENSION_TO_LOADER, f"Unsupported file extension: {extension}")
+        logging.info("Reading between %s %s from %s with %s", start_date, end_date, file_path, load_kwargs)
         df = cls._EXTENSION_TO_LOADER[extension](file_path, **(load_kwargs or {}))
         df["date"] = df["date"].astype("datetime64[ns]")
         logging.info("Processing with %s", process_kwargs)
