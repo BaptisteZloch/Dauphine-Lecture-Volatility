@@ -1,5 +1,6 @@
 import logging
 from typing import Optional, Sequence
+
 import pandas as pd
 
 from investment_lab.util import check_is_true, coerce_to_list
@@ -15,14 +16,15 @@ def expend_date_range_to_long(df: pd.DataFrame, from_date_col: str, to_date_col:
     return df_cp.explode("date").reset_index(drop=True)
 
 
-def ffill_long_format(df: pd.DataFrame, id_col: str, date_col: str, ffill_cols: Optional[str | Sequence[str]] = None) -> pd.DataFrame:
-    ffill_cols = coerce_to_list(ffill_cols or [col for col in df.columns if col not in [id_col, date_col]])
-    missing_cols = set([id_col, date_col, *ffill_cols]).difference(df.columns)
+def ffill_long_format(
+    df: pd.DataFrame, id_col: str | Sequence[str], date_col: str, ffill_cols: Optional[str | Sequence[str]] = None
+) -> pd.DataFrame:
+    """Forward fill `ffill_cols` (all other columns by default) within each `id_col` group, ordered by `date_col`."""
+    id_cols = coerce_to_list(id_col)
+    ffill_cols = coerce_to_list(ffill_cols or [col for col in df.columns if col not in [*id_cols, date_col]])
+    missing_cols = set([*id_cols, date_col, *ffill_cols]).difference(df.columns)
     check_is_true(len(missing_cols) == 0, f"Data is missing required columns: {missing_cols}")
     logging.info("Forward filling option data for df")
-
-    def _ffill_helper(df_group: pd.DataFrame) -> pd.DataFrame:
-        df_group[ffill_cols] = df_group[ffill_cols].ffill()
-        return df_group
-
-    return df.sort_values(by=[id_col, date_col]).groupby(id_col).apply(_ffill_helper).reset_index()
+    df_sorted = df.sort_values(by=[*id_cols, date_col]).reset_index(drop=True)
+    df_sorted[ffill_cols] = df_sorted.groupby(id_cols)[ffill_cols].ffill()
+    return df_sorted
