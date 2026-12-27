@@ -3,8 +3,7 @@ from typing import Self
 import numpy as np
 import pandas as pd
 
-from investment_lab.metrics.distance import mse
-from investment_lab.surface.base import VolSmoother
+from investment_lab.surface.base import VolSmoother, huber_loss
 from investment_lab.util import check_is_true
 
 
@@ -31,7 +30,7 @@ class SABRSmoother(VolSmoother):
         market_vols = np.asarray(market_implied_vols)
 
         def loss(params: tuple) -> float:
-            return mse(market_vols, np.nan_to_num(self._implied_vol(params, forward, np.asarray(strike), time_to_maturities), nan=1e3))
+            return huber_loss(market_vols, self._implied_vol(params, forward, np.asarray(strike), time_to_maturities))
 
         bounds = [(1e-6, None), (beta, beta), (-0.999, 0.999), (1e-6, None)]
         return self._calibrate(loss, bounds, self._butterfly_constraint(forward, strike, time_to_maturities))._check_butterfly(
