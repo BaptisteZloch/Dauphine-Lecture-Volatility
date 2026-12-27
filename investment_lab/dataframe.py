@@ -16,9 +16,7 @@ def expend_date_range_to_long(df: pd.DataFrame, from_date_col: str, to_date_col:
     return df_cp.explode("date").reset_index(drop=True)
 
 
-def ffill_long_format(
-    df: pd.DataFrame, id_col: str | Sequence[str], date_col: str, ffill_cols: Optional[str | Sequence[str]] = None
-) -> pd.DataFrame:
+def ffill_long_format(df: pd.DataFrame, id_col: str | Sequence[str], date_col: str, ffill_cols: Optional[str | Sequence[str]] = None) -> pd.DataFrame:
     """Forward fill `ffill_cols` (all other columns by default) within each `id_col` group, ordered by `date_col`."""
     id_cols = coerce_to_list(id_col)
     ffill_cols = coerce_to_list(ffill_cols or [col for col in df.columns if col not in [*id_cols, date_col]])
