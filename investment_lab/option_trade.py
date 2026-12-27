@@ -9,7 +9,7 @@ import pandas as pd
 
 from investment_lab.dataclass import OptionLegSpec, VarianceSwapLegSpec
 from investment_lab.dataframe import expend_date_range_to_long, ffill_long_format
-from investment_lab.option_selection import select_closest_maturity, select_options
+from investment_lab.option_selection import select_closest_maturity, select_options, weight_options
 from investment_lab.util import check_is_true, coerce_to_list
 
 _TRADE_COLS = ["date", "security_id", "entry_date", "leg_name", "weight", "underlying_security_id"]
@@ -44,7 +44,7 @@ class OptionTradeABC(ABC):
     ) -> pd.DataFrame:
         """Generate the trade dataframe containing the information for each trade with daily positions.
 
-        Each option is held in a constant quantity `weight` (notional / underlying price on the selection date, per unit of NAV)
+        Each option is held in a constant quantity `spot_notional` (notional / underlying price on the selection date, per unit of NAV)
         during its whole life. The backtester scales this quantity by the NAV at entry to obtain clean compounding.
 
         Args:
@@ -92,7 +92,10 @@ class OptionTradeABC(ABC):
         df_list = []
         for leg in deepcopy(legs):
             leg_name = leg.pop("leg_name", "")
-            weight = leg.pop("weight", np.nan)
+
+            spot_notional = leg.pop("spot_notional", None)
+            vega_notional = leg.pop("vega_notional", None)
+            gamma_notional = leg.pop("gamma_notional", None)
             underlying_sec_id = leg.pop("underlying_security_id")
             rebal_week_day = coerce_to_list(leg.pop("rebal_week_day", 1))
             check_is_true(all(0 <= rebal <= 4 for rebal in rebal_week_day), "Error, provide a rebalance week day among {0,1,2,3,4}")
@@ -100,8 +103,8 @@ class OptionTradeABC(ABC):
             option_subset = df_options[df_options["underlying_security_id"] == underlying_sec_id]
             selected_option_df = select_options(option_subset, **leg).sort_values("date")
             selected_option_df["leg_name"] = leg_name
-            selected_option_df["weight"] = (weight / selected_option_df["underlying_price"].where(selected_option_df["underlying_price"] != 0, np.nan)).ffill()
             selected_option_df = selected_option_df[selected_option_df["date"].dt.day_of_week.isin(rebal_week_day)]
+            selected_option_df = weight_options(selected_option_df, spot_notional=spot_notional, vega_notional=vega_notional, gamma_notional=gamma_notional)
             df_list.append(selected_option_df.rename(columns={"date": "entry_date"}))
 
         df = pd.concat(df_list)
@@ -183,7 +186,9 @@ class DeltaGammaHedgedOptionTrade(DeltaHedgedOptionTrade):
         The hedging option should expire after the hedged options, otherwise the trades are left unhedged once it expires.
         """
         logging.info("Applying gamma-delta hedging to df_trades")
-        df_live = df_trades[(df_trades["date"] < df_trades["expiration_date"]) & (df_trades["underlying_security_id"] == hedging_leg["underlying_security_id"])]
+        df_live = df_trades[
+            (df_trades["date"] < df_trades["expiration_date"]) & (df_trades["underlying_security_id"] == hedging_leg["underlying_security_id"])
+        ]
         df_book_gamma = df_live.assign(gamma_exposure=df_live["gamma"] * df_live["weight"]).groupby(_HEDGE_GROUP, as_index=False)["gamma_exposure"].sum()
 
         entry_weekdays = sorted(df_trades["entry_date"].dt.day_of_week.unique())
@@ -192,7 +197,11 @@ class DeltaGammaHedgedOptionTrade(DeltaHedgedOptionTrade):
         df_hedge = df_hedge[(df_hedge["date"] < df_hedge["expiration_date"]) & (df_hedge["gamma"] > 0)].merge(df_book_gamma, on=_HEDGE_GROUP)
         df_hedge["weight"] = -df_hedge.pop("gamma_exposure") / df_hedge["gamma"]
         if len(df_hedge) < len(df_book_gamma):
-            logging.warning("Gamma hedge missing for %s of %s (date, entry date) books: no valid hedging option.", len(df_book_gamma) - len(df_hedge), len(df_book_gamma))
+            logging.warning(
+                "Gamma hedge missing for %s of %s (date, entry date) books: no valid hedging option.",
+                len(df_book_gamma) - len(df_hedge),
+                len(df_book_gamma),
+            )
         return super()._hedge_trades(pd.concat([df_trades, df_hedge], ignore_index=True))
 
 
@@ -208,15 +217,20 @@ class VarianceSwap(OptionTrade):
         logging.info("Selecting options for leg: VARIANCE SWAP using the rules:\n%s", leg)
         df_selected = select_closest_maturity(df_options, **leg)
         df_selected = df_selected[
-            ((df_selected["option_type"] == "P") & (df_selected["moneyness"] <= 1.0)) | ((df_selected["option_type"] == "C") & (df_selected["moneyness"] >= 1.0))
+            ((df_selected["option_type"] == "P") & (df_selected["moneyness"] <= 1.0))
+            | ((df_selected["option_type"] == "C") & (df_selected["moneyness"] >= 1.0))
         ]
-        df_selected = df_selected[df_selected["date"].dt.day_of_week.isin(rebal_week_day)].sort_values(["date", "underlying_security_id", "expiration_date", "strike"])
+        df_selected = df_selected[df_selected["date"].dt.day_of_week.isin(rebal_week_day)].sort_values(
+            ["date", "underlying_security_id", "expiration_date", "strike"]
+        )
         df_selected["leg_name"] = "VARIANCE SWAP"
 
         # Strike spacing: central difference inside the strip, one-sided at its edges.
         strikes = df_selected.groupby(["date", "underlying_security_id", "expiration_date"])["strike"]
         upper, lower = strikes.shift(-1), strikes.shift(1)
-        spacing = np.where(upper.notna() & lower.notna(), (upper - lower) / 2, np.where(upper.notna(), upper - df_selected["strike"], df_selected["strike"] - lower))
+        spacing = np.where(
+            upper.notna() & lower.notna(), (upper - lower) / 2, np.where(upper.notna(), upper - df_selected["strike"], df_selected["strike"] - lower)
+        )
         df_selected["weight"] = spacing / df_selected["strike"] ** 2
 
         # Normalize so that each date holds `weight` of notional (in units of underlying price) in total.
