@@ -33,7 +33,9 @@ class SABRSmoother(VolSmoother):
             return huber_loss(market_vols, self._implied_vol(params, forward, np.asarray(strike), time_to_maturities))
 
         bounds = [(1e-6, None), (beta, beta), (-0.999, 0.999), (1e-6, None)]
-        return self._calibrate(loss, bounds, self._butterfly_constraint(forward, strike, time_to_maturities))._check_butterfly(forward, strike, time_to_maturities)
+        return self._calibrate(loss, bounds, self._butterfly_constraint(forward, strike, time_to_maturities))._check_butterfly(
+            forward, strike, time_to_maturities
+        )
 
     def _implied_vol(self, params: tuple, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> np.ndarray:
         alpha, beta, rho, nu = params

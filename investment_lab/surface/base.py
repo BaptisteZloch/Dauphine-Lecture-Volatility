@@ -35,9 +35,9 @@ class VolSmoother(ABC):
         market_implied_vols: pd.Series | np.ndarray,
         **kwargs,
     ) -> pd.Series | np.ndarray:
-        return self.fit(
-            forward=forward, strike=strike, time_to_maturities=time_to_maturities, market_implied_vols=market_implied_vols, **kwargs
-        ).transform(forward=forward, strike=strike, time_to_maturities=time_to_maturities, **kwargs)
+        return self.fit(forward=forward, strike=strike, time_to_maturities=time_to_maturities, market_implied_vols=market_implied_vols, **kwargs).transform(
+            forward=forward, strike=strike, time_to_maturities=time_to_maturities, **kwargs
+        )
 
     def fit(
         self,
