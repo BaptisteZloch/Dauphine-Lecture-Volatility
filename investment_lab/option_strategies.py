@@ -1,6 +1,6 @@
 from investment_lab.dataclass import OptionLegSpec
 
-LONG_NAKED_OTM_PUT: list[OptionLegSpec] = [
+LONG_NAKED_OTM_PUT_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": 0.98,
@@ -12,7 +12,7 @@ LONG_NAKED_OTM_PUT: list[OptionLegSpec] = [
         "underlying_security_id": "SPY",
     },
 ]
-CALENDAR_SPREAD_1W_1M_ATM_C: list[OptionLegSpec] = [
+CALENDAR_SPREAD_1W_1M_ATM_C_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": 1,
@@ -34,7 +34,7 @@ CALENDAR_SPREAD_1W_1M_ATM_C: list[OptionLegSpec] = [
         "underlying_security_id": "SPY",
     },
 ]
-CALENDAR_SPREAD_1M_6M_ATM_C: list[OptionLegSpec] = [
+CALENDAR_SPREAD_1M_6M_ATM_C_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7 * 4,
         "strike_target": 1,
@@ -57,7 +57,7 @@ CALENDAR_SPREAD_1M_6M_ATM_C: list[OptionLegSpec] = [
     },
 ]
 
-CALENDAR_SPREAD_1W_1M_ATM_P: list[OptionLegSpec] = [
+CALENDAR_SPREAD_1W_1M_ATM_P_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": 1,
@@ -81,7 +81,7 @@ CALENDAR_SPREAD_1W_1M_ATM_P: list[OptionLegSpec] = [
 ]
 
 
-REVERSE_CALENDAR_SPREAD_1W_1M_ATM_C: list[OptionLegSpec] = [
+REVERSE_CALENDAR_SPREAD_1W_1M_ATM_C_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": 1,
@@ -103,7 +103,7 @@ REVERSE_CALENDAR_SPREAD_1W_1M_ATM_C: list[OptionLegSpec] = [
         "underlying_security_id": "SPY",
     },
 ]
-REVERSE_CALENDAR_SPREAD_1M_6M_ATM_C: list[OptionLegSpec] = [
+REVERSE_CALENDAR_SPREAD_1M_6M_ATM_C_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7 * 4,
         "strike_target": 1 / 4,
@@ -126,7 +126,7 @@ REVERSE_CALENDAR_SPREAD_1M_6M_ATM_C: list[OptionLegSpec] = [
     },
 ]
 
-REVERSE_CALENDAR_SPREAD_1W_1M_ATM_P: list[OptionLegSpec] = [
+REVERSE_CALENDAR_SPREAD_1W_1M_ATM_P_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": 1,
@@ -150,7 +150,7 @@ REVERSE_CALENDAR_SPREAD_1W_1M_ATM_P: list[OptionLegSpec] = [
 ]
 
 
-SHORT_1W_STRADDLE: list[OptionLegSpec] = [
+SHORT_1W_STRADDLE_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": -0.5,
@@ -174,7 +174,7 @@ SHORT_1W_STRADDLE: list[OptionLegSpec] = [
 ]
 
 
-SHORT_1M_STRADDLE: list[OptionLegSpec] = [
+SHORT_1M_STRADDLE_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7 * 4,
         "strike_target": -0.5,
@@ -197,7 +197,7 @@ SHORT_1M_STRADDLE: list[OptionLegSpec] = [
     },
 ]
 
-SHORT_1W_STRANGLE_95_105: list[OptionLegSpec] = [
+SHORT_1W_STRANGLE_95_105_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": 0.95,
@@ -220,7 +220,7 @@ SHORT_1W_STRANGLE_95_105: list[OptionLegSpec] = [
     },
 ]
 
-SHORT_1W_STRANGLE_20D: list[OptionLegSpec] = [
+SHORT_1W_STRANGLE_20D_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": -0.2,
@@ -243,7 +243,7 @@ SHORT_1W_STRANGLE_20D: list[OptionLegSpec] = [
     },
 ]
 
-RISK_REVERSAL_1W_15D: list[OptionLegSpec] = [
+RISK_REVERSAL_1W_15D_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": -0.15,
@@ -266,7 +266,7 @@ RISK_REVERSAL_1W_15D: list[OptionLegSpec] = [
     },
 ]
 
-RISK_REVERSAL_1M_15D: list[OptionLegSpec] = [
+RISK_REVERSAL_1M_15D_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7 * 4,
         "strike_target": -0.15,
@@ -290,7 +290,7 @@ RISK_REVERSAL_1M_15D: list[OptionLegSpec] = [
 ]
 
 
-INVERSE_RISK_REVERSAL_1W_15D: list[OptionLegSpec] = [
+INVERSE_RISK_REVERSAL_1W_15D_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": -0.15,
@@ -313,7 +313,7 @@ INVERSE_RISK_REVERSAL_1W_15D: list[OptionLegSpec] = [
     },
 ]
 
-INVERSE_RISK_REVERSAL_1M_15D: list[OptionLegSpec] = [
+INVERSE_RISK_REVERSAL_1M_15D_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7 * 4,
         "strike_target": -0.15,
@@ -337,7 +337,7 @@ INVERSE_RISK_REVERSAL_1M_15D: list[OptionLegSpec] = [
 ]
 
 
-LONG_CALL_SPREAD_1M_100_105: list[OptionLegSpec] = [
+LONG_CALL_SPREAD_1M_100_105_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7 * 4,
         "strike_target": 1.0,
@@ -361,7 +361,7 @@ LONG_CALL_SPREAD_1M_100_105: list[OptionLegSpec] = [
 ]
 
 
-LONG_CALL_SPREAD_1W_100_105: list[OptionLegSpec] = [
+LONG_CALL_SPREAD_1W_100_105_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": 1.0,
@@ -384,7 +384,7 @@ LONG_CALL_SPREAD_1W_100_105: list[OptionLegSpec] = [
     },
 ]
 
-SHORT_PUT_SPREAD_1W_98_100: list[OptionLegSpec] = [
+SHORT_PUT_SPREAD_1W_98_100_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": 1.0,
@@ -407,7 +407,7 @@ SHORT_PUT_SPREAD_1W_98_100: list[OptionLegSpec] = [
     },
 ]
 
-SHORT_PUT_SPREAD_1M_95_100: list[OptionLegSpec] = [
+SHORT_PUT_SPREAD_1M_95_100_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7 * 4,
         "strike_target": 1.0,
@@ -430,7 +430,7 @@ SHORT_PUT_SPREAD_1M_95_100: list[OptionLegSpec] = [
     },
 ]
 
-SHORT_PUT_SPREAD_1W_20D_40D: list[OptionLegSpec] = [
+SHORT_PUT_SPREAD_1W_20D_40D_SPY: list[OptionLegSpec] = [
     {
         "day_to_expiry_target": 7,
         "strike_target": -0.3,
