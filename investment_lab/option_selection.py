@@ -1,8 +1,39 @@
-from typing import Literal
+import logging
+from typing import Literal, Optional
 
+import numpy as np
 import pandas as pd
 
 from investment_lab.util import check_is_true
+
+
+def weight_options(
+    df: pd.DataFrame, spot_notional: Optional[float] = None, vega_notional: Optional[float] = None, gamma_notional: Optional[float] = None
+) -> pd.DataFrame:
+    check_is_true(
+        (spot_notional is not None) ^ (vega_notional is not None) ^ (gamma_notional is not None),
+        "Error, only one of the notional weighting type should be defined.",
+    )
+    df_cp = df.copy()
+    missing_cols = {"vega", "gamma", "underlying_price"} - set(df_cp.columns)
+    check_is_true(
+        len(missing_cols) == 0,
+        f"Error, the following columns {missing_cols} are missing from the input dataframe",
+    )
+    underlying_price = df_cp["underlying_price"].where(df_cp["underlying_price"] != 0, np.nan)
+    vega = df_cp["vega"].where(df_cp["vega"] != 0, np.nan)
+    gamma = df_cp["gamma"].where(df_cp["gamma"] != 0, np.nan)
+    if spot_notional is not None:
+        logging.info(f"Sizing using spot notional {spot_notional} / S_t")
+        df_cp["weight"] = (spot_notional / underlying_price).ffill()
+    elif vega_notional is not None:
+        logging.info(f"Sizing using vega notional {vega_notional} / (abs(vega) * 1 vol pt)")
+        df_cp["weight"] = (vega_notional / ((vega).abs() * 0.01)).ffill()
+    elif gamma_notional is not None:
+        logging.info(f"Sizing using gamma notional {gamma_notional} / (abs(gamma) * S^2 * 1%)")
+        df_cp["weight"] = (gamma_notional / (gamma.abs() * (underlying_price).pow(2) * 0.01)).ffill()
+
+    return df_cp
 
 
 def select_options(
@@ -11,6 +42,7 @@ def select_options(
     strike_col: Literal["delta", "strike", "moneyness"],
     strike_target: float,
     day_to_expiry_target: int,
+    **kwargs,
 ) -> pd.DataFrame:
     """Find the closest strike and maturity to a target strike and target expiration (in days).
     THe selection is done by ticker and date.
