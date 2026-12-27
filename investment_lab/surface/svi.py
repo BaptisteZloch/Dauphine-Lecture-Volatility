@@ -3,8 +3,7 @@ from typing import Self
 import numpy as np
 import pandas as pd
 
-from investment_lab.metrics.distance import mse
-from investment_lab.surface.base import VolSmoother
+from investment_lab.surface.base import VolSmoother, huber_loss
 from investment_lab.util import check_is_true
 
 
@@ -26,7 +25,7 @@ class SVISmoother(VolSmoother):
         maturities = np.unique(time_to_maturities)
 
         def loss(params: tuple) -> float:
-            return mse(market_vols, self._implied_vol(params, forward, np.asarray(strike), time_to_maturities))
+            return huber_loss(market_vols, self._implied_vol(params, forward, np.asarray(strike), time_to_maturities))
 
         def positive_variance(params: tuple) -> float:
             a, b, rho, _, sigma = params

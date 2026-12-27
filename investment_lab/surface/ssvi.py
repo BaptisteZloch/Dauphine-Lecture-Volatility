@@ -3,8 +3,7 @@ from typing import Self
 import numpy as np
 import pandas as pd
 
-from investment_lab.metrics.distance import mse
-from investment_lab.surface.base import VolSmoother
+from investment_lab.surface.base import VolSmoother, huber_loss
 from investment_lab.util import check_is_true
 
 
@@ -29,14 +28,14 @@ class SSVISmoother(VolSmoother):
         **kwargs,
     ) -> Self:
         """Calibrate (rho, eta, lamb) under the Gatheral-Jacquier no-butterfly conditions."""
-        f, k, t, market_vols = np.broadcast_arrays(forward, np.log(np.asarray(strike) / forward), time_to_maturities, np.asarray(market_implied_vols))
-        self._maturities = np.unique(t)
-        atm_vols = [np.interp(0.0, *self._sorted(k[t == m], market_vols[t == m])) for m in self._maturities]
+        k = np.log(strike / forward)
+        self._maturities = np.unique(time_to_maturities)
+        atm_vols = [np.interp(0.0, *self._sorted(k[time_to_maturities == m], market_implied_vols[time_to_maturities == m])) for m in self._maturities]
         # Running maximum keeps the ATM variance increasing in maturity (no calendar arbitrage).
         self._atm_total_variance = np.maximum.accumulate(np.square(atm_vols) * self._maturities)
 
         def loss(params: tuple) -> float:
-            return mse(market_vols, self._implied_vol(params, f, np.asarray(strike), t))
+            return huber_loss(market_implied_vols, self._implied_vol(params, forward, strike, time_to_maturities))
 
         def butterfly_conditions(params: tuple) -> np.ndarray:
             rho, eta, lamb = params

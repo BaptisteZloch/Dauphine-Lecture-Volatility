@@ -10,6 +10,13 @@ from investment_lab.util import check_is_true
 
 _CONSTRAINT_GRID = np.linspace(-2.0, 2.0, 201)
 _CHECK_GRID = np.linspace(-3.0, 3.0, 6001)
+_HUBER_DELTA = 0.02
+
+
+def huber_loss(market_vols: np.ndarray, model_vols: np.ndarray) -> float:
+    """Mean Huber loss in vol points: quadratic for small errors, linear beyond 2 vol points, so bad quotes cannot dominate the fit."""
+    error = np.abs(market_vols - np.nan_to_num(model_vols, nan=1e3))
+    return float(np.mean(np.where(error <= _HUBER_DELTA, 0.5 * error**2, _HUBER_DELTA * (error - 0.5 * _HUBER_DELTA))))
 
 
 class VolSmoother(ABC):
@@ -40,14 +47,13 @@ class VolSmoother(ABC):
         market_implied_vols: pd.Series | np.ndarray,
         **kwargs,
     ) -> Self:
-        forward = np.asarray(forward)
-        time_to_maturities = np.asarray(time_to_maturities)
         check_is_true(market_implied_vols.shape == strike.shape, "market_implied_vols and strike must have the same shape.")
-        check_is_true(
-            np.isnan(forward).sum() == 0 and np.isnan(time_to_maturities).sum() == 0 and np.isnan(strike).sum() == 0,
-            "Forward, time to maturities, and strike must not contain NaN values.",
-        )
-        return self._fit(forward=forward, strike=strike, time_to_maturities=time_to_maturities, market_implied_vols=market_implied_vols, **kwargs)
+        f, k, t, v = (np.asarray(x, dtype=float).ravel() for x in np.broadcast_arrays(forward, strike, time_to_maturities, market_implied_vols))
+        valid = np.isfinite([f, k, t, v]).all(axis=0) & (t > 0) & (v > 0)
+        check_is_true(valid.any(), "No valid observation: need finite inputs, positive maturity and positive implied volatility.")
+        if not valid.all():
+            logging.info("%s: dropping %s invalid observations (NaN, zero maturity or non-positive volatility).", type(self).__name__, (~valid).sum())
+        return self._fit(forward=f[valid], strike=k[valid], time_to_maturities=t[valid], market_implied_vols=v[valid], **kwargs)
 
     @abstractmethod
     def _fit(
@@ -63,7 +69,10 @@ class VolSmoother(ABC):
     def transform(
         self, forward: float | pd.Series | np.ndarray, strike: pd.Series | np.ndarray, time_to_maturities: pd.Series | np.ndarray | float, **kwargs
     ) -> pd.Series | np.ndarray:
-        return self._implied_vol(self._params, np.asarray(forward), np.asarray(strike), np.asarray(time_to_maturities))
+        maturities = np.asarray(time_to_maturities, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            vol = self._implied_vol(self._params, np.asarray(forward), np.asarray(strike), maturities)
+        return np.where(maturities > 0, vol, np.nan)
 
     @abstractmethod
     def _implied_vol(self, params: tuple, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> np.ndarray:
