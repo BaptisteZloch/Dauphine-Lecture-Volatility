@@ -7,6 +7,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from investment_lab.constants import DAYS_PER_YEAR
 from investment_lab.dataclass import OptionLegSpec, VarianceSwapLegSpec
 from investment_lab.dataframe import expend_date_range_to_long, ffill_long_format
 from investment_lab.option_selection import select_closest_maturity, select_options, weight_options
@@ -208,35 +209,53 @@ class DeltaGammaHedgedOptionTrade(DeltaHedgedOptionTrade):
 class VarianceSwap(DeltaHedgedOptionTrade):
     """Variance swap replicated with a static strip of OTM options plus a daily delta hedge.
 
-    Each strike K_i holds a quantity proportional to dK_i / K_i^2 (puts below the spot, calls above, one half of the put and
-    one half of the call at K = spot). The strip has a constant dollar gamma S^2 * Gamma ~ cst, so its delta hedged P&L is
-    proportional to (realised variance - implied variance), whatever the path of the spot.
-    Without the delta hedge (the dynamic 1 / S_t position) the strip is NOT a variance swap, hence the inheritance from
-    `DeltaHedgedOptionTrade`: the hedge is -sum(n_i * delta_i) shares of the underlying, rebalanced daily.
+    Strip: with K0 the first listed strike at or below the forward F, hold puts for K < K0, calls for K > K0, and at K0 the put and
+    the call with half of the weight each. The quantity of the option at strike K_i is
+
+        n_i = N_var * (2 / T) * dK_i / K_i^2
+
+    where N_var is the variance notional (`weight` of the leg, per unit of NAV), T = day_to_expiration / DAYS_PER_YEAR and
+    dK_i = (K_{i+1} - K_{i-1}) / 2 (one sided at the edges of the strip). The discount factor is not part of the quantity.
+    The vega notional is N_vega = 2 * sqrt(K_var) * N_var.
+
+    The strip has a constant dollar gamma S^2 * Gamma = 2 N_var / T, so its delta hedged P&L is N_var * (realised variance - implied variance)
+    accumulated over the life, whatever the path of the spot. The delta hedge (the dynamic 1 / S_t position, -sum(n_i * delta_i) shares of
+    the underlying, rebalanced daily) is required: without it the strip is not a variance swap, hence the inheritance from
+    `DeltaHedgedOptionTrade`.
+
+    The forward is read from the `forward` column of `df_options` when available (see `investment_lab.rates.compute_forward`),
+    otherwise the spot is used (zero rate approximation).
     """
 
     @classmethod
     def _select_options(cls, df_options: pd.DataFrame, legs: list[VarianceSwapLegSpec], **kwargs) -> pd.DataFrame:
         check_is_true(len(legs) == 1, "Error a VarianceSwap class can only handle 1 leg.")
         leg = deepcopy(legs[0])
-        weight = leg.pop("weight", np.nan)
+        variance_notional = leg.pop("weight", np.nan)
         leg.pop("strike_spacing", None)
         rebal_week_day = coerce_to_list(leg.pop("rebal_week_day", 1))
         check_is_true(all(0 <= rebal <= 4 for rebal in rebal_week_day), "Error, provide a rebalance week day among {0,1,2,3,4}")
         logging.info("Selecting options for leg: VARIANCE SWAP using the rules:\n%s", leg)
         df_selected = select_closest_maturity(df_options, **leg)
-        df_selected = df_selected[
-            ((df_selected["option_type"] == "P") & (df_selected["moneyness"] <= 1.0))
-            | ((df_selected["option_type"] == "C") & (df_selected["moneyness"] >= 1.0))
-        ]
-        df_selected = df_selected[df_selected["date"].dt.day_of_week.isin(rebal_week_day)].sort_values(
-            ["date", "underlying_security_id", "expiration_date", "strike"]
-        )
+        df_selected = df_selected[df_selected["date"].dt.day_of_week.isin(rebal_week_day)].copy()
         df_selected["leg_name"] = "VARIANCE SWAP"
 
-        # Strike spacing computed on the UNIQUE strikes (a put and a call can share the same strike at the money):
-        # central difference inside the strip, one-sided at its edges.
         group_cols = ["date", "underlying_security_id", "expiration_date"]
+
+        # K0: first listed strike at or below the forward. Puts below K0, calls above K0, both at K0.
+        if "forward" in df_selected.columns:
+            df_selected["_forward"] = df_selected["forward"]
+        else:
+            logging.warning("No 'forward' column in the option data, using the spot as the forward (zero rate approximation).")
+            df_selected["_forward"] = df_selected["underlying_price"]
+        strike_below_forward = df_selected["strike"].where(df_selected["strike"] <= df_selected["_forward"])
+        df_selected["_k0"] = strike_below_forward.groupby([df_selected[col] for col in group_cols]).transform("max")
+        df_selected = df_selected[
+            ((df_selected["option_type"] == "P") & (df_selected["strike"] <= df_selected["_k0"]))
+            | ((df_selected["option_type"] == "C") & (df_selected["strike"] >= df_selected["_k0"]))
+        ].sort_values([*group_cols, "strike"])
+
+        # dK computed on the unique strikes: central difference inside the strip, one-sided at its edges.
         unique_strikes = df_selected[[*group_cols, "strike"]].drop_duplicates().sort_values([*group_cols, "strike"])
         strikes = unique_strikes.groupby(group_cols)["strike"]
         upper, lower = strikes.shift(-1), strikes.shift(1)
@@ -245,14 +264,13 @@ class VarianceSwap(DeltaHedgedOptionTrade):
         )
         df_selected = df_selected.merge(unique_strikes, on=[*group_cols, "strike"], how="left")
 
-        # Raw replication weight dK / K^2. If both the put and the call exist at the same strike, each one gets half of it.
+        # n_i = N_var * 2 / T * dK / K^2, shared between the put and the call when both are held at K0.
+        maturity = (df_selected["day_to_expiration"] / DAYS_PER_YEAR).where(df_selected["day_to_expiration"] > 0)
         n_options_at_strike = df_selected.groupby([*group_cols, "strike"])["security_id"].transform("count")
-        df_selected["weight"] = df_selected["strike_spacing"].fillna(0.0) / df_selected["strike"] ** 2 / n_options_at_strike
-
-        # Normalize so that each date holds `weight` of notional (in units of underlying price) in total.
-        by_date = df_selected.groupby(["date", "underlying_security_id"])
-        strike_weight_sum = by_date["weight"].transform("sum")
-        target_size = weight / by_date["underlying_price"].transform("first")
-        df_selected["weight"] = np.where(strike_weight_sum > 0, df_selected["weight"] * target_size / strike_weight_sum, 0.0)
+        df_selected["weight"] = (
+            (variance_notional * 2.0 / maturity * df_selected["strike_spacing"].fillna(0.0) / df_selected["strike"] ** 2 / n_options_at_strike)
+            .replace([np.inf, -np.inf], np.nan)
+            .fillna(0.0)
+        )
         df_selected = df_selected.rename(columns={"date": "entry_date"})
         return df_selected[["entry_date", "security_id", "expiration_date", "leg_name", "weight", "underlying_security_id"]]
