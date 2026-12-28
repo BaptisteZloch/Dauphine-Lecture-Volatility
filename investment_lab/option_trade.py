@@ -205,7 +205,16 @@ class DeltaGammaHedgedOptionTrade(DeltaHedgedOptionTrade):
         return super()._hedge_trades(pd.concat([df_trades, df_hedge], ignore_index=True))
 
 
-class VarianceSwap(OptionTrade):
+class VarianceSwap(DeltaHedgedOptionTrade):
+    """Variance swap replicated with a static strip of OTM options plus a daily delta hedge.
+
+    Each strike K_i holds a quantity proportional to dK_i / K_i^2 (puts below the spot, calls above, one half of the put and
+    one half of the call at K = spot). The strip has a constant dollar gamma S^2 * Gamma ~ cst, so its delta hedged P&L is
+    proportional to (realised variance - implied variance), whatever the path of the spot.
+    Without the delta hedge (the dynamic 1 / S_t position) the strip is NOT a variance swap, hence the inheritance from
+    `DeltaHedgedOptionTrade`: the hedge is -sum(n_i * delta_i) shares of the underlying, rebalanced daily.
+    """
+
     @classmethod
     def _select_options(cls, df_options: pd.DataFrame, legs: list[VarianceSwapLegSpec], **kwargs) -> pd.DataFrame:
         check_is_true(len(legs) == 1, "Error a VarianceSwap class can only handle 1 leg.")
@@ -225,13 +234,20 @@ class VarianceSwap(OptionTrade):
         )
         df_selected["leg_name"] = "VARIANCE SWAP"
 
-        # Strike spacing: central difference inside the strip, one-sided at its edges.
-        strikes = df_selected.groupby(["date", "underlying_security_id", "expiration_date"])["strike"]
+        # Strike spacing computed on the UNIQUE strikes (a put and a call can share the same strike at the money):
+        # central difference inside the strip, one-sided at its edges.
+        group_cols = ["date", "underlying_security_id", "expiration_date"]
+        unique_strikes = df_selected[[*group_cols, "strike"]].drop_duplicates().sort_values([*group_cols, "strike"])
+        strikes = unique_strikes.groupby(group_cols)["strike"]
         upper, lower = strikes.shift(-1), strikes.shift(1)
-        spacing = np.where(
-            upper.notna() & lower.notna(), (upper - lower) / 2, np.where(upper.notna(), upper - df_selected["strike"], df_selected["strike"] - lower)
+        unique_strikes["strike_spacing"] = np.where(
+            upper.notna() & lower.notna(), (upper - lower) / 2, np.where(upper.notna(), upper - unique_strikes["strike"], unique_strikes["strike"] - lower)
         )
-        df_selected["weight"] = spacing / df_selected["strike"] ** 2
+        df_selected = df_selected.merge(unique_strikes, on=[*group_cols, "strike"], how="left")
+
+        # Raw replication weight dK / K^2. If both the put and the call exist at the same strike, each one gets half of it.
+        n_options_at_strike = df_selected.groupby([*group_cols, "strike"])["security_id"].transform("count")
+        df_selected["weight"] = df_selected["strike_spacing"].fillna(0.0) / df_selected["strike"] ** 2 / n_options_at_strike
 
         # Normalize so that each date holds `weight` of notional (in units of underlying price) in total.
         by_date = df_selected.groupby(["date", "underlying_security_id"])
