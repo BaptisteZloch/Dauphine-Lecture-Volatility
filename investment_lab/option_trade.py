@@ -38,7 +38,7 @@ class OptionTradeABC(ABC):
         start_date: datetime,
         end_date: datetime,
         df_options: pd.DataFrame,
-        legs: list[OptionLegSpec],
+        legs: list[OptionLegSpec | VarianceSwapLegSpec],
         cost_neutral: bool = False,
         hedging_args: Optional[dict] = None,
     ) -> pd.DataFrame:
@@ -104,7 +104,9 @@ class OptionTradeABC(ABC):
             selected_option_df = select_options(option_subset, **leg).sort_values("date")
             selected_option_df["leg_name"] = leg_name
             selected_option_df = selected_option_df[selected_option_df["date"].dt.day_of_week.isin(rebal_week_day)]
-            selected_option_df = weight_options(selected_option_df, spot_notional=spot_notional, vega_notional=vega_notional, gamma_notional=gamma_notional)
+            selected_option_df = weight_options(
+                selected_option_df, spot_notional=spot_notional, vega_notional=vega_notional, gamma_notional=gamma_notional
+            )
             df_list.append(selected_option_df.rename(columns={"date": "entry_date"}))
 
         df = pd.concat(df_list)
@@ -136,7 +138,8 @@ class OptionTradeABC(ABC):
             how="left",
         )
         df_trades_cp["weight"] = np.where(
-            ((df_trades_cp["missing_premium"] < 0) & (df_trades_cp["weight"] < 0)) | ((df_trades_cp["missing_premium"] > 0) & (df_trades_cp["weight"] > 0)),
+            ((df_trades_cp["missing_premium"] < 0) & (df_trades_cp["weight"] < 0))
+            | ((df_trades_cp["missing_premium"] > 0) & (df_trades_cp["weight"] > 0)),
             df_trades_cp["weight"] * df_trades_cp["scaling_factor"],
             df_trades_cp["weight"],
         )
