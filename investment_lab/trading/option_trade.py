@@ -7,9 +7,10 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from investment_lab.dataclass import OptionLegSpec, VarianceSwapLegSpec
+
+from investment_lab.dataclass import OptionLegSpec
 from investment_lab.dataframe import expend_date_range_to_long, ffill_long_format
-from investment_lab.option_selection import select_closest_maturity, select_options, weight_options
+from investment_lab.trading.option_selection import select_options, weight_options
 from investment_lab.util import check_is_true, coerce_to_list
 
 _TRADE_COLS = ["date", "security_id", "entry_date", "leg_name", "weight", "underlying_security_id"]
@@ -38,7 +39,7 @@ class OptionTradeABC(ABC):
         start_date: datetime,
         end_date: datetime,
         df_options: pd.DataFrame,
-        legs: list[OptionLegSpec | VarianceSwapLegSpec],
+        legs: list[OptionLegSpec],
         cost_neutral: bool = False,
         hedging_args: Optional[dict] = None,
     ) -> pd.DataFrame:
@@ -206,40 +207,3 @@ class DeltaGammaHedgedOptionTrade(DeltaHedgedOptionTrade):
                 len(df_book_gamma),
             )
         return super()._hedge_trades(pd.concat([df_trades, df_hedge], ignore_index=True))
-
-
-class VarianceSwap(OptionTrade):
-    @classmethod
-    def _select_options(cls, df_options: pd.DataFrame, legs: list[VarianceSwapLegSpec], **kwargs) -> pd.DataFrame:
-        check_is_true(len(legs) == 1, "Error a VarianceSwap class can only handle 1 leg.")
-        leg = deepcopy(legs[0])
-        weight = leg.pop("weight", np.nan)
-        leg.pop("strike_spacing", None)
-        rebal_week_day = coerce_to_list(leg.pop("rebal_week_day", 1))
-        check_is_true(all(0 <= rebal <= 4 for rebal in rebal_week_day), "Error, provide a rebalance week day among {0,1,2,3,4}")
-        logging.info("Selecting options for leg: VARIANCE SWAP using the rules:\n%s", leg)
-        df_selected = select_closest_maturity(df_options, **leg)
-        df_selected = df_selected[
-            ((df_selected["option_type"] == "P") & (df_selected["moneyness"] <= 1.0))
-            | ((df_selected["option_type"] == "C") & (df_selected["moneyness"] >= 1.0))
-        ]
-        df_selected = df_selected[df_selected["date"].dt.day_of_week.isin(rebal_week_day)].sort_values(
-            ["date", "underlying_security_id", "expiration_date", "strike"]
-        )
-        df_selected["leg_name"] = "VARIANCE SWAP"
-
-        # Strike spacing: central difference inside the strip, one-sided at its edges.
-        strikes = df_selected.groupby(["date", "underlying_security_id", "expiration_date"])["strike"]
-        upper, lower = strikes.shift(-1), strikes.shift(1)
-        spacing = np.where(
-            upper.notna() & lower.notna(), (upper - lower) / 2, np.where(upper.notna(), upper - df_selected["strike"], df_selected["strike"] - lower)
-        )
-        df_selected["weight"] = spacing / df_selected["strike"] ** 2
-
-        # Normalize so that each date holds `weight` of notional (in units of underlying price) in total.
-        by_date = df_selected.groupby(["date", "underlying_security_id"])
-        strike_weight_sum = by_date["weight"].transform("sum")
-        target_size = weight / by_date["underlying_price"].transform("first")
-        df_selected["weight"] = np.where(strike_weight_sum > 0, df_selected["weight"] * target_size / strike_weight_sum, 0.0)
-        df_selected = df_selected.rename(columns={"date": "entry_date"})
-        return df_selected[["entry_date", "security_id", "expiration_date", "leg_name", "weight", "underlying_security_id"]]
