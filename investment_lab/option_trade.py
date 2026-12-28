@@ -210,28 +210,46 @@ class VarianceSwap(DeltaHedgedOptionTrade):
     """Variance swap replicated with a static strip of OTM options plus a daily delta hedge.
 
     Strip: with K0 the first listed strike at or below the forward F, hold puts for K < K0, calls for K > K0, and at K0 the put and
-    the call with half of the weight each. The quantity of the option at strike K_i is
+    the call with half of the weight each. The quantity of the option at strike K_i is proportional to dK_i / K_i^2 with
+    dK_i = (K_{i+1} - K_{i-1}) / 2 (one sided at the edges of the strip). The theoretical quantity is
 
         n_i = N_var * (2 / T) * dK_i / K_i^2
 
-    where N_var is the variance notional (`weight` of the leg, per unit of NAV), T = day_to_expiration / DAYS_PER_YEAR and
-    dK_i = (K_{i+1} - K_{i-1}) / 2 (one sided at the edges of the strip). The discount factor is not part of the quantity.
-    The vega notional is N_vega = 2 * sqrt(K_var) * N_var.
+    and the leg `weight` is a SPOT NOTIONAL per unit of NAV (e.g. -1 = short, total exposure 1 for a NAV of 1, scaled later by the
+    backtester): the quantities are normalised so that sum_i n_i * S = weight. The factor 2 / T is a constant of the strip and cancels
+    in this normalisation, so the quantities do not depend on the day count convention. The implied variance notional is
+
+        N_var = weight / (S * (2 / T) * sum_i dK_i / K_i^2),   T = day_to_expiration / DAYS_PER_YEAR
+
+    and the vega notional is N_vega = 2 * sqrt(K_var) * N_var.
 
     The strip has a constant dollar gamma S^2 * Gamma = 2 N_var / T, so its delta hedged P&L is N_var * (realised variance - implied variance)
-    accumulated over the life, whatever the path of the spot. The delta hedge (the dynamic 1 / S_t position, -sum(n_i * delta_i) shares of
-    the underlying, rebalanced daily) is required: without it the strip is not a variance swap, hence the inheritance from
-    `DeltaHedgedOptionTrade`.
+    whatever the path of the spot, with realised variance measured on the same calendar clock as the implied volatility, the greeks and
+    the backtester (dt = calendar days / DAYS_PER_YEAR), see `realised_variance`. The delta hedge (the dynamic 1 / S_t position,
+    -sum(n_i * delta_i) shares of the underlying, rebalanced daily) is required: without it the strip is not a variance swap, hence the
+    inheritance from `DeltaHedgedOptionTrade`.
 
     The forward is read from the `forward` column of `df_options` when available (see `investment_lab.rates.compute_forward`),
     otherwise the spot is used (zero rate approximation).
     """
 
+    @staticmethod
+    def realised_variance(close: pd.Series) -> float:
+        """Realised variance matching the P&L of the replication: sum of squared log returns divided by the life of the swap in
+        calendar years (calendar days / DAYS_PER_YEAR). It is NOT the 252 trading days annualisation.
+
+        Args:
+            close: Underlying prices indexed by date, from the entry to the expiry of the swap.
+        """
+        log_returns = np.log(close).diff().dropna()
+        maturity = (close.index[-1] - close.index[0]).days / DAYS_PER_YEAR
+        return float((log_returns**2).sum() / maturity)
+
     @classmethod
     def _select_options(cls, df_options: pd.DataFrame, legs: list[VarianceSwapLegSpec], **kwargs) -> pd.DataFrame:
         check_is_true(len(legs) == 1, "Error a VarianceSwap class can only handle 1 leg.")
         leg = deepcopy(legs[0])
-        variance_notional = leg.pop("weight", np.nan)
+        weight = leg.pop("weight", np.nan)
         leg.pop("strike_spacing", None)
         rebal_week_day = coerce_to_list(leg.pop("rebal_week_day", 1))
         check_is_true(all(0 <= rebal <= 4 for rebal in rebal_week_day), "Error, provide a rebalance week day among {0,1,2,3,4}")
@@ -264,13 +282,14 @@ class VarianceSwap(DeltaHedgedOptionTrade):
         )
         df_selected = df_selected.merge(unique_strikes, on=[*group_cols, "strike"], how="left")
 
-        # n_i = N_var * 2 / T * dK / K^2, shared between the put and the call when both are held at K0.
-        maturity = (df_selected["day_to_expiration"] / DAYS_PER_YEAR).where(df_selected["day_to_expiration"] > 0)
+        # Relative weight dK / K^2 (the constant 2 / T cancels below), shared between the put and the call when both are held at K0.
         n_options_at_strike = df_selected.groupby([*group_cols, "strike"])["security_id"].transform("count")
-        df_selected["weight"] = (
-            (variance_notional * 2.0 / maturity * df_selected["strike_spacing"].fillna(0.0) / df_selected["strike"] ** 2 / n_options_at_strike)
-            .replace([np.inf, -np.inf], np.nan)
-            .fillna(0.0)
-        )
+        df_selected["weight"] = df_selected["strike_spacing"].fillna(0.0) / df_selected["strike"] ** 2 / n_options_at_strike
+
+        # Normalize so that each date holds `weight` of spot notional in total: sum_i n_i * S = weight.
+        by_date = df_selected.groupby(["date", "underlying_security_id"])
+        strike_weight_sum = by_date["weight"].transform("sum")
+        target_size = weight / by_date["underlying_price"].transform("first")
+        df_selected["weight"] = np.where(strike_weight_sum > 0, df_selected["weight"] * target_size / strike_weight_sum, 0.0)
         df_selected = df_selected.rename(columns={"date": "entry_date"})
         return df_selected[["entry_date", "security_id", "expiration_date", "leg_name", "weight", "underlying_security_id"]]
