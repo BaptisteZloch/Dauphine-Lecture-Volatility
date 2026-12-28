@@ -1,67 +1,109 @@
+"""USD risk-free rate curves from the Federal Reserve (free, public data).
+
+The Fed publishes daily Svensson parameters fitted on Treasury yields.
+From these parameters we can compute a smooth zero rate for any maturity.
+This is a USD risk-free proxy (not SOFR OIS).
+"""
+
+import datetime as dt
+import functools
+import io
+
 import numpy as np
 import pandas as pd
+import requests
 
-from investment_lab.constants import DAYS_PER_YEAR, TENOR_TO_PERIOD
+from investment_lab.constants import DAYS_PER_YEAR
 from investment_lab.util import check_is_true
 
+FED_YIELD_CURVE_URL = "https://www.federalreserve.gov/data/yield-curve-tables/feds200628.csv"
+MAX_FFILL_DAYS = 14
 
-def compute_forward(df_options: pd.DataFrame, df_rates: pd.DataFrame) -> pd.DataFrame:
-    """Compute risk free rates and forward price given daily options and daily rate curve.
+
+@functools.lru_cache(maxsize=1)
+def _fetch_fed_parameters() -> pd.DataFrame:
+    """Download (once) the Fed's daily Svensson parameters."""
+    response = requests.get(FED_YIELD_CURVE_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
+    response.raise_for_status()
+    df = pd.read_csv(io.BytesIO(response.content), skiprows=9)
+    df["date"] = pd.to_datetime(df["Date"], errors="coerce")
+    return df.dropna(subset=["date"]).set_index("date").sort_index()
+
+
+def get_rate_curves(start: dt.datetime, end: dt.datetime) -> pd.DataFrame:
+    """Get the USD zero-rate curve for each day in [start, end].
+
+    Rates are continuously compounded decimals (0.05 = 5%).
 
     Args:
-        df_options: Daily options data.
-        df_rates: Daily rate curve with columns matching TENOR_TO_PERIOD keys.
+        start: First date.
+        end: Last date.
 
     Returns:
-        Same as input with 2 additional columns: 'risk_free_rate' and 'forward'.
+        DataFrame with columns: date, days, tenor, rate, discount_factor.
     """
-    missing_cols = set(TENOR_TO_PERIOD.keys()).difference(df_rates.columns)
-    check_is_true(len(missing_cols) == 0, f"df_rates is missing columns: {missing_cols}")
-    missing_options_cols = {"date", "underlying_price", "day_to_expiration", "security_id"}.difference(df_options.columns)
-    check_is_true(len(missing_options_cols) == 0, f"df_options is missing columns: {missing_options_cols}")
+    check_is_true(start <= end, "start must be on or before end")
+    params = _fetch_fed_parameters()
+    # Look back a few days so that weekends/holidays can be forward filled
+    lookback_start = pd.Timestamp(start).normalize() - pd.Timedelta(days=MAX_FFILL_DAYS)
+    params = params.loc[lookback_start : pd.Timestamp(end).normalize()]
+    params = params.reindex(pd.date_range(lookback_start, pd.Timestamp(end).normalize(), freq="D")).ffill(limit=MAX_FFILL_DAYS)
+    params = params.loc[pd.Timestamp(start).normalize() :].dropna(subset=["BETA0"])
 
-    def _compute_values(group: pd.DataFrame) -> pd.DataFrame:
-        dte = group["day_to_expiration"].unique()[0] / DAYS_PER_YEAR
-        tenors = group[TENOR_TO_PERIOD.keys()].columns.map(TENOR_TO_PERIOD).to_numpy()
-        rate_curve = group[TENOR_TO_PERIOD.keys()].drop_duplicates().to_numpy().reshape(-1)
-        interpolated_rate = interpolate_rates(dte, tenors=tenors, rate_curve=rate_curve)
-        group["risk_free_rate"] = interpolated_rate
-        return group
+    days = np.arange(1, int(30 * DAYS_PER_YEAR) + 1)
+    t = days / DAYS_PER_YEAR
+    tenors = [f"{d}D" if d <= 365 else f"{d / DAYS_PER_YEAR:.2f}Y" for d in days]
 
-    df = df_options.merge(df_rates, on="date", how="left")
-    df = df.groupby(["date", "expiration_date"]).apply(_compute_values).reset_index(drop=True)
-    df["forward"] = df["underlying_price"] * np.exp(df["risk_free_rate"] * df["day_to_expiration"] / DAYS_PER_YEAR)
-    df_forward = df.groupby(["underlying_security_id", "date", "expiration_date"])[["forward"]].first().ffill().reset_index()
-    return df.drop(columns=list(TENOR_TO_PERIOD.keys()) + ["forward"]).merge(
-        df_forward, how="left", on=["underlying_security_id", "date", "expiration_date"]
-    )
+    frames = []
+    for date, row in params.iterrows():
+        x1, x2 = t / row["TAU1"], t / row["TAU2"]
+        f1, f2 = -np.expm1(-x1) / x1, -np.expm1(-x2) / x2
+        zero_percent = row["BETA0"] + row["BETA1"] * f1 + row["BETA2"] * (f1 - np.exp(-x1)) + row["BETA3"] * (f2 - np.exp(-x2))
+        rate = zero_percent / 100.0
+        frames.append(
+            pd.DataFrame(
+                {"date": date, "days": days, "tenor": tenors, "rate": rate, "discount_factor": np.exp(-rate * t)}
+            )
+        )
+    if not frames:
+        return pd.DataFrame(columns=["date", "days", "tenor", "rate", "discount_factor"])
+    return pd.concat(frames, ignore_index=True)
 
 
 def interpolate_rates(eval_tenor: float, tenors: pd.Series | np.ndarray, rate_curve: pd.Series | np.ndarray) -> float:
-    """Interpolate rates linearly.
+    """Interpolate rates linearly (flat outside the known tenors).
 
     Args:
-        eval_tenor (float): The tenor to evaluate the rate at.
-        tenors (pd.Series | np.ndarray): The known tenors.
-        rate_curve (pd.Series | np.ndarray): The known rates.
+        eval_tenor: The tenor (in years) to evaluate the rate at.
+        tenors: The known tenors (in years).
+        rate_curve: The known rates.
+
     Returns:
         The interpolated rate.
     """
     tenors = np.asarray(tenors)
     rate_curve = np.asarray(rate_curve)
     check_is_true(len(tenors) == len(rate_curve), "Tenors and rate curve must have the same length.")
-    if eval_tenor <= tenors.min():
-        return rate_curve[tenors.argmin()]
-    if eval_tenor >= tenors.max():
-        return rate_curve[tenors.argmax()]
+    order = np.argsort(tenors)
+    return float(np.interp(eval_tenor, tenors[order], rate_curve[order]))
 
-    idx_above = tenors[tenors >= eval_tenor].argmin()
-    idx_below = tenors[tenors <= eval_tenor].argmax()
 
-    tenor_above, tenor_below = tenors[idx_above], tenors[idx_below]
-    rate_above, rate_below = rate_curve[idx_above], rate_curve[idx_below]
+def compute_forward(df_options: pd.DataFrame, rate_curves: pd.DataFrame) -> pd.DataFrame:
+    """Add the risk free rate and forward price to daily options data.
 
-    weight_above = (eval_tenor - tenor_below) / (tenor_above - tenor_below)
-    weight_below = 1 - weight_above
+    Args:
+        df_options: Options data with columns 'date', 'underlying_price', 'day_to_expiration'.
+        rate_curves: Output of get_rate_curves.
 
-    return weight_below * rate_below + weight_above * rate_above
+    Returns:
+        Same as input with 2 additional columns: 'risk_free_rate' and 'forward'.
+    """
+    missing = {"date", "underlying_price", "day_to_expiration"}.difference(df_options.columns)
+    check_is_true(len(missing) == 0, f"df_options is missing columns: {missing}")
+
+    df = df_options.copy()
+    df["_days"] = df["day_to_expiration"].round().astype(int)
+    curve = rate_curves[["date", "days", "rate"]].rename(columns={"days": "_days", "rate": "risk_free_rate"})
+    df = df.merge(curve, on=["date", "_days"], how="left")
+    df["forward"] = df["underlying_price"] * np.exp(df["risk_free_rate"] * df["day_to_expiration"] / DAYS_PER_YEAR)
+    return df.drop(columns="_days")
