@@ -16,6 +16,6 @@ class OptionLegSpec(TypedDict, total=False):
 
 class VarianceSwapLegSpec(TypedDict, total=False):
     day_to_expiry_target: Required[int]
-    strike_spacing: Required[float | int]
+    strike_spacing: NotRequired[float | int]
     weight: Required[float | int]
     rebal_week_day: Required[list[int]]
