@@ -36,6 +36,29 @@ def weight_options(
     return df_cp
 
 
+def filter_rebal_dates(df: pd.DataFrame, rebal_freq: Literal["W", "M"], rebal_day: list[int]) -> pd.DataFrame:
+    """Keep the rows of the rebalancing dates.
+
+    Args:
+        df: Dataframe with a `date` column.
+        rebal_freq: "W" (weekly) or "M" (monthly).
+        rebal_day: If "W", the weekdays (0 = Monday, ..., 4 = Friday). If "M", the days of the month (1 to 31): in each month the first
+            available date on or after the day is kept (the day is capped to the last day of the month, so 31 is the month end).
+    """
+    check_is_true(rebal_freq in ("W", "M"), "Error, rebal_freq must be either 'W' or 'M'.")
+    if rebal_freq == "W":
+        check_is_true(all(0 <= day <= 4 for day in rebal_day), "Error, with rebal_freq 'W' provide rebal_day among {0,1,2,3,4}.")
+        return df[df["date"].dt.day_of_week.isin(rebal_day)]
+    check_is_true(all(1 <= day <= 31 for day in rebal_day), "Error, with rebal_freq 'M' provide rebal_day between 1 and 31.")
+    dates = pd.Series(df["date"].unique())
+    month = dates.dt.to_period("M")
+    kept_dates = []
+    for day in rebal_day:
+        on_or_after = dates[dates.dt.day >= np.minimum(day, dates.dt.days_in_month)]
+        kept_dates.extend(on_or_after.groupby(month[on_or_after.index]).min())
+    return df[df["date"].isin(kept_dates)]
+
+
 def select_options(
     df_options: pd.DataFrame,
     call_or_put: Literal["C", "P"],
