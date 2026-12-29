@@ -7,14 +7,16 @@ import pandas as pd
 
 from investment_lab.constants import DAYS_PER_YEAR
 from investment_lab.dataclass import VarianceSwapLegSpec
-from investment_lab.trading.option_selection import select_closest_maturity
+from investment_lab.trading.option_selection import filter_rebal_dates, select_closest_maturity
 from investment_lab.trading.option_trade import DeltaHedgedOptionTrade
 from investment_lab.util import check_is_true, coerce_to_list
 
 _STRIP_GROUP = ["date", "underlying_security_id", "expiration_date"]
 
 
-def _build_variance_strip(df_options: pd.DataFrame, rebal_week_day: list[int], price_col: Optional[str] = None, **maturity_kwargs) -> pd.DataFrame:
+def _build_variance_strip(
+    df_options: pd.DataFrame, rebal_freq: Literal["W", "M"], rebal_day: list[int], price_col: Optional[str] = None, **maturity_kwargs
+) -> pd.DataFrame:
     """Select the options of the variance swap strip, for each date, underlying and expiration.
 
     K0 is the first listed strike at or below the forward F (the spot is used when there is no `forward` column). Puts are kept for
@@ -23,7 +25,8 @@ def _build_variance_strip(df_options: pd.DataFrame, rebal_week_day: list[int], p
 
     Args:
         df_options: Option data.
-        rebal_week_day: Weekdays (0 = Monday) kept.
+        rebal_freq: "W" (weekly) or "M" (monthly), see `filter_rebal_dates`.
+        rebal_day: Weekdays (0 = Monday) if rebal_freq is "W", days of the month if it is "M".
         price_col: If given, options whose price in this column is not strictly positive are dropped before the strip is built.
         **maturity_kwargs: Passed to `select_closest_maturity` (`day_to_expiry_target`).
 
@@ -31,7 +34,7 @@ def _build_variance_strip(df_options: pd.DataFrame, rebal_week_day: list[int], p
         The selected options with the extra columns `_forward`, `_k0`, `strike_spacing` and `_relative_weight`.
     """
     df_selected = select_closest_maturity(df_options, **maturity_kwargs)
-    df_selected = df_selected[df_selected["date"].dt.day_of_week.isin(rebal_week_day)].copy()
+    df_selected = filter_rebal_dates(df_selected, rebal_freq, rebal_day).copy()
     if price_col is not None:
         df_selected = df_selected[df_selected[price_col] > 0]
     df_selected["leg_name"] = "VARIANCE SWAP"
@@ -106,10 +109,10 @@ class VarianceSwap(DeltaHedgedOptionTrade):
         leg = deepcopy(legs[0])
         weight = leg.pop("weight", np.nan)
         leg.pop("strike_spacing", None)
-        rebal_week_day = coerce_to_list(leg.pop("rebal_week_day", 1))
-        check_is_true(all(0 <= rebal <= 4 for rebal in rebal_week_day), "Error, provide a rebalance week day among {0,1,2,3,4}")
+        rebal_freq = leg.pop("rebal_freq")
+        rebal_day = coerce_to_list(leg.pop("rebal_day"))
         logging.info("Selecting options for leg: VARIANCE SWAP using the rules:\n%s", leg)
-        df_selected = _build_variance_strip(df_options, rebal_week_day, **leg)
+        df_selected = _build_variance_strip(df_options, rebal_freq, rebal_day, **leg)
         df_selected["weight"] = df_selected["_relative_weight"]
 
         # Normalize so that each date holds `weight` of spot notional in total: sum_i n_i * S = weight.
@@ -144,7 +147,7 @@ def fair_variance_strike(
     Args:
         df_options: Option data (`date`, `underlying_security_id`, `expiration_date`, `day_to_expiration`, `strike`, `option_type`,
             `underlying_price`, `security_id`, the price column and optionally `forward`).
-        leg: The variance swap leg, only `day_to_expiry_target` is used. `weight`, `strike_spacing` and `rebal_week_day` are ignored,
+        leg: The variance swap leg, only `day_to_expiry_target` is used. `weight`, `strike_spacing`, `rebal_freq` and `rebal_day` are ignored,
             the strike is computed every day.
         style: `standard` or `vix`.
         price_col: Option price column, `close` by default.
@@ -155,9 +158,9 @@ def fair_variance_strike(
     """
     check_is_true(style in ("standard", "vix"), "Error, style must be 'standard' or 'vix'.")
     leg = deepcopy(leg)
-    for key in ("weight", "strike_spacing", "rebal_week_day"):
+    for key in ("weight", "strike_spacing", "rebal_freq", "rebal_day"):
         leg.pop(key, None)
-    df_strip = _build_variance_strip(df_options, [0, 1, 2, 3, 4], price_col=price_col, **leg)
+    df_strip = _build_variance_strip(df_options, "W", [0, 1, 2, 3, 4], price_col=price_col, **leg)
     df_strip["_weighted_price"] = df_strip["_relative_weight"] * df_strip[price_col]
     df_strike = (
         df_strip.groupby(_STRIP_GROUP)

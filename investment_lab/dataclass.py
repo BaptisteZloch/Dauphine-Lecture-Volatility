@@ -11,11 +11,13 @@ class OptionLegSpec(TypedDict, total=False):
     vega_notional: NotRequired[float]
     gamma_notional: NotRequired[float]
     leg_name: Required[str]
-    rebal_week_day: Required[list[int]]
+    rebal_freq: Required[Literal["W", "M"]]
+    rebal_day: Required[list[int]]  # "W": weekdays (0=Monday..4=Friday), "M": days of the month (1..31)
 
 
 class VarianceSwapLegSpec(TypedDict, total=False):
     day_to_expiry_target: Required[int]
     strike_spacing: NotRequired[float | int]
     weight: Required[float | int]
-    rebal_week_day: Required[list[int]]
+    rebal_freq: Required[Literal["W", "M"]]
+    rebal_day: Required[list[int]]  # "W": weekdays (0=Monday..4=Friday), "M": days of the month (1..31)
