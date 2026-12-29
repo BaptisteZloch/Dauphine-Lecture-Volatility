@@ -10,7 +10,7 @@ import pandas as pd
 
 from investment_lab.dataclass import OptionLegSpec
 from investment_lab.dataframe import expend_date_range_to_long, ffill_long_format
-from investment_lab.trading.option_selection import select_options, weight_options
+from investment_lab.trading.option_selection import filter_rebal_dates, select_options, weight_options
 from investment_lab.util import check_is_true, coerce_to_list
 
 _TRADE_COLS = ["date", "security_id", "entry_date", "leg_name", "weight", "underlying_security_id"]
@@ -98,13 +98,13 @@ class OptionTradeABC(ABC):
             vega_notional = leg.pop("vega_notional", None)
             gamma_notional = leg.pop("gamma_notional", None)
             underlying_sec_id = leg.pop("underlying_security_id")
-            rebal_week_day = coerce_to_list(leg.pop("rebal_week_day", 1))
-            check_is_true(all(0 <= rebal <= 4 for rebal in rebal_week_day), "Error, provide a rebalance week day among {0,1,2,3,4}")
+            rebal_freq = leg.pop("rebal_freq")
+            rebal_day = coerce_to_list(leg.pop("rebal_day"))
             logging.info("Selecting options for leg: %s using the rules:\n%s", leg_name, leg)
             option_subset = df_options[df_options["underlying_security_id"] == underlying_sec_id]
             selected_option_df = select_options(option_subset, **leg).sort_values("date")
             selected_option_df["leg_name"] = leg_name
-            selected_option_df = selected_option_df[selected_option_df["date"].dt.day_of_week.isin(rebal_week_day)]
+            selected_option_df = filter_rebal_dates(selected_option_df, rebal_freq, rebal_day)
             selected_option_df = weight_options(
                 selected_option_df, spot_notional=spot_notional, vega_notional=vega_notional, gamma_notional=gamma_notional
             )
@@ -186,7 +186,7 @@ class DeltaGammaHedgedOptionTrade(DeltaHedgedOptionTrade):
 
         On each entry date, `hedging_leg` selects the hedging option (underlying, maturity, strike rules), which is then kept until it expires.
         Its quantity is re-computed every day to cancel the gamma of the positions entered the same day:
-        quantity = - sum(weight_i * gamma_i) / gamma_hedge. The `weight` and `rebal_week_day` of `hedging_leg` are therefore ignored.
+        quantity = - sum(weight_i * gamma_i) / gamma_hedge. The `weight`, `rebal_freq` and `rebal_day` of `hedging_leg` are therefore ignored.
         The hedging option should expire after the hedged options, otherwise the trades are left unhedged once it expires.
         """
         logging.info("Applying gamma-delta hedging to df_trades")
@@ -195,8 +195,9 @@ class DeltaGammaHedgedOptionTrade(DeltaHedgedOptionTrade):
         ]
         df_book_gamma = df_live.assign(gamma_exposure=df_live["gamma"] * df_live["weight"]).groupby(_HEDGE_GROUP, as_index=False)["gamma_exposure"].sum()
 
+        # Hedge on the weekdays of the entry dates (works for weekly and monthly books): dates without a book are dropped by the merge below.
         entry_weekdays = sorted(df_trades["entry_date"].dt.day_of_week.unique())
-        leg = {**hedging_leg, "weight": 1.0, "leg_name": "GAMMA_HEDGING", "rebal_week_day": entry_weekdays}
+        leg = {**hedging_leg, "weight": 1.0, "leg_name": "GAMMA_HEDGING", "rebal_freq": "W", "rebal_day": entry_weekdays}
         df_hedge = cls._generate_trades(df_trades["date"].min(), df_trades["date"].max(), df_options, [leg])
         df_hedge = df_hedge[(df_hedge["date"] < df_hedge["expiration_date"]) & (df_hedge["gamma"] > 0)].merge(df_book_gamma, on=_HEDGE_GROUP)
         df_hedge["weight"] = -df_hedge.pop("gamma_exposure") / df_hedge["gamma"]
