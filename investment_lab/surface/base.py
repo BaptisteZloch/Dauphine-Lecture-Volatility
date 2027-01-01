@@ -22,6 +22,7 @@ def huber_loss(market_vols: np.ndarray, model_vols: np.ndarray) -> float:
 class VolSmoother(ABC):
     def __init__(self, initial_params: tuple):
         self._params = initial_params
+        self._converged = True
 
     @property
     def params(self) -> tuple:
@@ -69,10 +70,11 @@ class VolSmoother(ABC):
     def transform(
         self, forward: float | pd.Series | np.ndarray, strike: pd.Series | np.ndarray, time_to_maturities: pd.Series | np.ndarray | float, **kwargs
     ) -> pd.Series | np.ndarray:
+        """Fitted implied volatilities; NaN for non-positive maturities and for every point if the last calibration failed."""
         maturities = np.asarray(time_to_maturities, dtype=float)
         with np.errstate(divide="ignore", invalid="ignore"):
             vol = self._implied_vol(self._params, np.asarray(forward), np.asarray(strike), maturities)
-        return np.where(maturities > 0, vol, np.nan)
+        return np.where((maturities > 0) & self._converged, vol, np.nan)
 
     @abstractmethod
     def _implied_vol(self, params: tuple, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> np.ndarray:
@@ -81,8 +83,10 @@ class VolSmoother(ABC):
 
     def _calibrate(self, loss: Callable[[np.ndarray], float], bounds: list[tuple], constraints: tuple | dict = ()) -> Self:
         result = minimize(loss, self._params, method="SLSQP", bounds=bounds, constraints=constraints, options={"maxiter": 1000, "ftol": 1e-14})
-        if not result.success:
-            logging.warning("%s calibration did not converge: %s", type(self).__name__, result.message)
+        self._converged = bool(result.success)
+        if not self._converged:
+            logging.warning("%s calibration did not converge: %s. Volatilities are set to NaN.", type(self).__name__, result.message)
+            return self
         self._params = tuple(result.x)
         logging.info("Fitted %s parameters: %s", type(self).__name__, self._params)
         return self
@@ -109,6 +113,8 @@ class VolSmoother(ABC):
 
     def _check_butterfly(self, forward: np.ndarray, strike: np.ndarray, time_to_maturities: np.ndarray) -> Self:
         """Post-fit check of min g(k) on a much finer grid than the one used as a constraint."""
+        if not self._converged:
+            return self
         g_min = self._butterfly_density(self._params, forward, strike, time_to_maturities, _CHECK_GRID).min()
         if g_min < -1e-8:
             logging.warning("%s still has butterfly arbitrage: min g(k) = %.2e", type(self).__name__, g_min)
